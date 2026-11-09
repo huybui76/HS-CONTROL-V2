@@ -1,0 +1,212 @@
+---
+source: crates/hs-model/tests/model.rs
+expression: "serde_json::to_string_pretty(&sample()).unwrap()"
+---
+{
+  "schema_version": 1,
+  "name": "Demo show",
+  "fps": "25",
+  "folders": [
+    {
+      "uid": 1,
+      "id": "SONG_1",
+      "name": "First song",
+      "offset": 3600000000000,
+      "color": "#5ea1ff",
+      "lanes": [
+        {
+          "id": 2,
+          "name": "V1",
+          "kind": "video",
+          "locked": false,
+          "height": 48
+        },
+        {
+          "id": 3,
+          "name": "A1",
+          "kind": "audio",
+          "locked": false,
+          "height": 48
+        },
+        {
+          "id": 4,
+          "name": "R1",
+          "kind": "rec",
+          "locked": false,
+          "height": 48
+        }
+      ],
+      "cues": [
+        {
+          "id": 5,
+          "lane": 2,
+          "name": "Intro",
+          "start": 1000000000,
+          "dur": 4000000000,
+          "muted": false,
+          "address": "/composition/layers/1/clips/2/connect",
+          "target": "all",
+          "mode": {
+            "mode": "trigger",
+            "args": [
+              {
+                "type": "int",
+                "value": 1
+              }
+            ],
+            "chase": {
+              "video_duration": 4000000000
+            }
+          },
+          "color": "#5ea1ff",
+          "note": "",
+          "midi": {
+            "channel": 0,
+            "kind": "note",
+            "number": 26
+          }
+        },
+        {
+          "id": 6,
+          "lane": 2,
+          "name": "",
+          "start": 6000000000,
+          "dur": 1000000000,
+          "muted": false,
+          "address": "/composition/layers/2/clips/1/connect",
+          "target": {
+            "only": [
+              "resolume"
+            ]
+          },
+          "mode": {
+            "mode": "piano",
+            "on": [
+              {
+                "type": "int",
+                "value": 1
+              }
+            ],
+            "off": [
+              {
+                "type": "int",
+                "value": 0
+              }
+            ]
+          },
+          "color": "#5ea1ff",
+          "note": ""
+        },
+        {
+          "id": 7,
+          "lane": 4,
+          "name": "",
+          "start": 8000000000,
+          "dur": 2000000000,
+          "muted": false,
+          "address": "/composition/layers/2/video/opacity",
+          "target": "all",
+          "mode": {
+            "mode": "float",
+            "keys": [
+              {
+                "at": 0,
+                "value": 0.0
+              },
+              {
+                "at": 2000000000,
+                "value": 1.0
+              }
+            ],
+            "interp": "ease"
+          },
+          "color": "#3dffa0",
+          "note": "fade in"
+        }
+      ],
+      "audio_clips": [
+        {
+          "id": 8,
+          "lane": 3,
+          "asset": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "start": 0,
+          "trim_in": 0,
+          "trim_out": 30000000000,
+          "gain_db": -3.0,
+          "fade_in": 100000000,
+          "fade_out": 500000000
+        }
+      ],
+      "markers": [
+        {
+          "id": 9,
+          "at": 5000000000,
+          "name": "Verse"
+        }
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "TEST SOUND.wav",
+      "ext": "wav",
+      "bytes": 314159
+    }
+  ],
+  "outputs": [
+    {
+      "id": "resolume",
+      "name": "Resolume",
+      "host": "127.0.0.1",
+      "port": 7001,
+      "enabled": true,
+      "latency_offset_ms": 0
+    },
+    {
+      "id": "lights",
+      "name": "Lights",
+      "host": "192.168.1.50",
+      "port": 9000,
+      "enabled": true,
+      "latency_offset_ms": 12
+    }
+  ],
+  "midi": {
+    "input": null,
+    "output": null
+  },
+  "ltc": {
+    "enabled": false,
+    "device": null,
+    "channel": 0,
+    "freewheel_frames": 5,
+    "offset": 0
+  },
+  "sched": {
+    "prefire_ms": 0,
+    "catch_up_ms": 100,
+    "max_late_ms": 50,
+    "strict_tol_ms": 2,
+    "lookahead_ms": 5,
+    "float_hz": 60,
+    "float_epsilon": 0.0001,
+    "release_pianos_on_stop": true,
+    "position_template": "/composition/layers/{layer}/clips/{clip}/transport/position"
+  },
+  "remote": {
+    "enabled": true,
+    "port": 4040,
+    "pin": "1234"
+  },
+  "lan": {
+    "enabled": false,
+    "role": "main",
+    "name": "Main",
+    "group": "hs",
+    "priority": 100,
+    "takeover_ms": 800,
+    "follow_main": true
+  },
+  "next_id": 10
+}

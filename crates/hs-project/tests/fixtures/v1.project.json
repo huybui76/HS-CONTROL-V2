@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "name": "Fixture v1",
+  "fps": "29.97df",
+  "folders": [
+    {
+      "uid": 1,
+      "id": "SONG_A",
+      "name": "Song A",
+      "offset": 0,
+      "color": "#5ea1ff",
+      "lanes": [
+        { "id": 2, "name": "V1", "kind": "video", "locked": false, "height": 48 }
+      ],
+      "cues": [
+        {
+          "id": 3,
+          "lane": 2,
+          "name": "Intro",
+          "start": 1000000000,
+          "dur": 2000000000,
+          "muted": false,
+          "address": "/composition/layers/1/clips/1/connect",
+          "target": "all",
+          "mode": { "mode": "trigger", "args": [ { "type": "int", "value": 1 } ] },
+          "color": "#5ea1ff",
+          "note": ""
+        }
+      ],
+      "audio_clips": [],
+      "markers": []
+    }
+  ],
+  "assets": [],
+  "outputs": [
+    { "id": "resolume", "name": "Resolume", "host": "127.0.0.1", "port": 7001, "enabled": true, "latency_offset_ms": 0 }
+  ],
+  "next_id": 4
+}

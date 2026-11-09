@@ -1,14 +1,18 @@
-//! `hs-project`: scaffold only, implemented in a later phase.
+//! Project files, autosave and undo for HS Control.
 
-/// Crate name, used by smoke tests and diagnostics.
-pub const CRATE_NAME: &str = "hs-project";
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod atomic;
+pub mod autosave;
+pub mod bundle;
+pub mod edit;
+pub mod error;
+pub mod history;
+pub mod migrate;
 
-    #[test]
-    fn smoke() {
-        assert_eq!(CRATE_NAME, "hs-project");
-    }
-}
+pub use autosave::{Autosaver, Recovery, Snapshot};
+pub use edit::{apply, shift_cues, Command};
+pub use error::ProjectError;
+pub use history::Document;

@@ -1,0 +1,21 @@
+[package]
+name = "hs-sched"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Deterministic cue scheduler: pure state machine from transport position to OSC actions."
+
+[lints]
+workspace = true
+
+[dependencies]
+hs-clock = { path = "../hs-clock" }
+thiserror.workspace = true
+hs-osc = { path = "../hs-osc" }
+hs-timecode = { path = "../hs-timecode" }
+
+[dev-dependencies]
+proptest.workspace = true
+insta = "=1.49.0"

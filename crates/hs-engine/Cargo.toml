@@ -1,0 +1,31 @@
+[package]
+name = "hs-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The engine thread: transport + scheduler + OSC output, sent at the exact moment."
+
+[lints]
+workspace = true
+
+[dependencies]
+hs-clock = { path = "../hs-clock" }
+hs-osc = { path = "../hs-osc" }
+hs-sched = { path = "../hs-sched" }
+hs-timecode = { path = "../hs-timecode" }
+crossbeam-channel.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "=0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Media", "Win32_System_Threading"] }
+
+[dev-dependencies]
+resolume-sim = { path = "../../tools/resolume-sim" }
+serde_json.workspace = true
+hs-timecode = { path = "../hs-timecode" }

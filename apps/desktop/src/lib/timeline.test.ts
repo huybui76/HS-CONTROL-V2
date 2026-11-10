@@ -15,6 +15,7 @@ import {
   playheadX,
   resizedDuration,
   resizedStart,
+  RULER_HEIGHT,
   scrollBy,
   tickSpacing,
   timeAtX,
@@ -64,25 +65,64 @@ const folder: FolderView = {
 const view: Viewport = { start: 0n, nsPerPixel: 10_000_000, width: 800 };
 
 describe('layout', () => {
-  it('stacks lanes and reports their offsets', () => {
+  it('puts the ruler in its own band above the lanes', () => {
     const l = layoutLanes(folder);
-    expect(l.height).toBe(140);
-    expect(l.rows.map((r) => r.y)).toEqual([0, 50, 80]);
+    expect(l.header).toBe(RULER_HEIGHT);
+    // Two video lanes then audio, below the band.
+    expect(l.rows.map((r) => r.y)).toEqual([26, 76, 106]);
+    expect(l.height).toBe(26 + 50 + 30 + 60);
     expect(l.rows[2]!.h).toBe(60);
+  });
+
+  it('orders video above audio above the recorder, whatever the folder order', () => {
+    const mixed: FolderView = {
+      ...folder,
+      lanes: [
+        { id: 9, name: 'R', kind: 'rec', locked: false, height: 40 },
+        { id: 7, name: 'A1', kind: 'audio', locked: false, height: 40 },
+        { id: 8, name: 'V2', kind: 'video', locked: false, height: 40 },
+        { id: 6, name: 'V1', kind: 'video', locked: false, height: 40 },
+      ],
+    };
+    const names = layoutLanes(mixed).rows.map((r) => r.lane.name);
+    // The folder lists V2 before V1, and lanes of one kind keep that order.
+    expect(names).toEqual(['V2', 'V1', 'A1', 'R']);
+  });
+
+  it('keeps same-kind lanes in the order the operator put them', () => {
+    const twoVideo: FolderView = {
+      ...folder,
+      lanes: [
+        { id: 1, name: 'V1', kind: 'video', locked: false, height: 40 },
+        { id: 2, name: 'V2', kind: 'video', locked: false, height: 40 },
+        { id: 3, name: 'V3', kind: 'video', locked: false, height: 40 },
+      ],
+    };
+    expect(layoutLanes(twoVideo).rows.map((r) => r.lane.name)).toEqual(['V1', 'V2', 'V3']);
   });
 
   it('maps a y to a lane', () => {
     const l = layoutLanes(folder);
-    expect(laneAtY(l, 0)).toBe(0);
-    expect(laneAtY(l, 49)).toBe(0);
-    expect(laneAtY(l, 50)).toBe(1);
-    expect(laneAtY(l, 139)).toBe(2);
-    expect(laneAtY(l, 140)).toBe(-1);
+    // Per-row: the first lane starts below the ruler band.
+    expect(laneAtY(l, RULER_HEIGHT)).toBe(0);
+    expect(laneAtY(l, RULER_HEIGHT + 49)).toBe(0);
+    expect(laneAtY(l, RULER_HEIGHT + 50)).toBe(1);
+    expect(laneAtY(l, l.height - 1)).toBe(2);
+    expect(laneAtY(l, l.height)).toBe(-1);
     expect(laneAtY(l, -1)).toBe(-1);
   });
 
-  it('an empty folder has no rows', () => {
-    expect(layoutLanes(null)).toEqual({ rows: [], height: 0 });
+  it('a click on the ruler band belongs to no lane', () => {
+    const l = layoutLanes(folder);
+    expect(laneAtY(l, 0)).toBe(-1);
+    expect(laneAtY(l, RULER_HEIGHT - 1)).toBe(-1);
+  });
+
+  it('an empty folder keeps the ruler band', () => {
+    const l = layoutLanes(null);
+    expect(l.rows).toEqual([]);
+    expect(l.header).toBe(RULER_HEIGHT);
+    expect(l.height).toBe(RULER_HEIGHT);
   });
 });
 
@@ -110,7 +150,8 @@ describe('cue rectangles', () => {
     const r = cueRect(view, l, folder.cues[0]!)!;
     expect(r.x).toBe(100);
     expect(r.w).toBe(50);
-    expect(r.y).toBe(3);
+    // The cue sits inside its lane, which starts below the ruler band.
+    expect(r.y).toBe(RULER_HEIGHT + 3);
     expect(r.h).toBe(44);
   });
 
@@ -131,31 +172,31 @@ describe('hit testing', () => {
   const l = layoutLanes(folder);
 
   it('finds the body', () => {
-    expect(hitTest(view, l, folder.cues, 125, 20)).toEqual({ cueId: 1, kind: 'body' });
+    expect(hitTest(view, l, folder.cues, 125, 20 + RULER_HEIGHT)).toEqual({ cueId: 1, kind: 'body' });
   });
 
   it('finds the handles at the ends', () => {
-    expect(hitTest(view, l, folder.cues, 101, 20)).toEqual({ cueId: 1, kind: 'start' });
-    expect(hitTest(view, l, folder.cues, 149, 20)).toEqual({ cueId: 1, kind: 'end' });
+    expect(hitTest(view, l, folder.cues, 101, 20 + RULER_HEIGHT)).toEqual({ cueId: 1, kind: 'start' });
+    expect(hitTest(view, l, folder.cues, 149, 20 + RULER_HEIGHT)).toEqual({ cueId: 1, kind: 'end' });
   });
 
   it('misses the empty part of a lane and the gap between lanes', () => {
-    expect(hitTest(view, l, folder.cues, 300, 20)).toBeNull();
-    expect(hitTest(view, l, folder.cues, 125, 145)).toBeNull();
+    expect(hitTest(view, l, folder.cues, 300, 20 + RULER_HEIGHT)).toBeNull();
+    expect(hitTest(view, l, folder.cues, 125, 145 + RULER_HEIGHT)).toBeNull();
   });
 
   it('picks the cue on its own lane, not the one above', () => {
     // Lane 2 (A1) spans y 80..140; cue 3 is there at x 150..250.
-    expect(hitTest(view, l, folder.cues, 200, 100)).toEqual({ cueId: 3, kind: 'body' });
+    expect(hitTest(view, l, folder.cues, 200, 100 + RULER_HEIGHT)).toEqual({ cueId: 3, kind: 'body' });
     // On the video lane the same x is the *start* of cue 2 (2000 ms = x 200), not cue 3.
-    expect(hitTest(view, l, folder.cues, 200, 20)?.cueId).toBe(2);
+    expect(hitTest(view, l, folder.cues, 200, 20 + RULER_HEIGHT)?.cueId).toBe(2);
     // And a spot on the video lane with no cue under it is empty.
-    expect(hitTest(view, l, folder.cues, 400, 20)).toBeNull();
+    expect(hitTest(view, l, folder.cues, 400, 20 + RULER_HEIGHT)).toBeNull();
   });
 
   it('a cue drawn later wins where two overlap', () => {
     const overlapping = [cue(1, 2, 1000, 1000), cue(2, 2, 1200, 500)];
-    expect(hitTest(view, l, overlapping, 130, 20)?.cueId).toBe(2);
+    expect(hitTest(view, l, overlapping, 130, 20 + RULER_HEIGHT)?.cueId).toBe(2);
   });
 
   it('a marquee selects everything it touches', () => {

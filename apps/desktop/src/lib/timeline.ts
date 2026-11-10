@@ -31,24 +31,51 @@ export interface Rect {
   h: number;
 }
 
-/** Vertical layout: one row per lane, in order. */
+/**
+ * Height of the ruler band above the lanes, in CSS pixels.
+ *
+ * The ruler used to be painted over the top lane, so the first lane's cues fought with the
+ * timecodes for the same pixels. Giving it its own band keeps the two apart.
+ */
+export const RULER_HEIGHT = 26;
+
+/**
+ * Display order of the lane kinds: video on top, audio in the middle, the recorder at the
+ * bottom, notes last. `index` still refers to the position in `folder.lanes`, so commands
+ * keep addressing the lane the model knows.
+ */
+const KIND_RANK: Record<string, number> = { video: 0, audio: 1, rec: 2, note: 3 };
+
+/** Vertical layout: the ruler band, then one row per lane. */
 export interface Layout {
   /** Lane index (into `folder.lanes`) at each y range. */
   rows: { lane: LaneView; index: number; y: number; h: number }[];
-  /** Total height of all rows. */
+  /** Height of the ruler band; the rows start below it. */
+  header: number;
+  /** Total height, header included. */
   height: number;
 }
 
+/**
+ * Lay the lanes out below the ruler, ordered video → audio → recorder.
+ *
+ * The order is applied here rather than only when a lane is added, so a folder saved before
+ * the rule existed still shows its video lanes on top. Sorting is stable, so lanes of the same
+ * kind keep the order the operator put them in.
+ */
 export function layoutLanes(folder: FolderView | null, laneHeightDefault = 48): Layout {
-  if (!folder) return { rows: [], height: 0 };
-  let y = 0;
-  const rows = folder.lanes.map((lane, index) => {
+  if (!folder) return { rows: [], header: RULER_HEIGHT, height: RULER_HEIGHT };
+  const ordered = folder.lanes
+    .map((lane, index) => ({ lane, index }))
+    .sort((a, b) => (KIND_RANK[a.lane.kind] ?? 9) - (KIND_RANK[b.lane.kind] ?? 9));
+  let y = RULER_HEIGHT;
+  const rows = ordered.map(({ lane, index }) => {
     const h = lane.height > 0 ? lane.height : laneHeightDefault;
     const row = { lane, index, y, h };
     y += h;
     return row;
   });
-  return { rows, height: y };
+  return { rows, header: RULER_HEIGHT, height: y };
 }
 
 /** Show time at a pixel. */
@@ -69,10 +96,22 @@ export function visibleRange(viewport: Viewport): { from: bigint; to: bigint } {
 
 /** Which row contains a y offset, or -1. */
 export function laneAtY(layout: Layout, y: number): number {
+  const row = rowAtY(layout, y);
+  return row ? row.index : -1;
+}
+
+/**
+ * The row containing a y offset, or null.
+ *
+ * Rows are ordered video → audio → recorder, so a row's position in `layout.rows` is not its
+ * position in `folder.lanes`. Callers that need the lane itself must take the row from here
+ * rather than using `laneAtY` as an index into `rows`.
+ */
+export function rowAtY(layout: Layout, y: number): Layout['rows'][number] | null {
   for (const row of layout.rows) {
-    if (y >= row.y && y < row.y + row.h) return row.index;
+    if (y >= row.y && y < row.y + row.h) return row;
   }
-  return -1;
+  return null;
 }
 
 /** A cue's rectangle in the lane area, or `null` if it is entirely off screen. */
@@ -107,11 +146,9 @@ export function hitTest(
   x: number,
   y: number,
 ): Hit | null {
-  const index = laneAtY(layout, y);
-  if (index < 0) return null;
-  // `laneAtY` returns a row *index*; a cue stores a lane *id*. Comparing the two directly
-  // matches only the first lane, which is how hit-testing silently stopped working.
-  const laneId = layout.rows[index]!.lane.id;
+  const row = rowAtY(layout, y);
+  if (!row) return null;
+  const laneId = row.lane.id;
   // Iterate newest-first so a cue drawn on top wins, as it does visually.
   for (let i = cues.length - 1; i >= 0; i--) {
     const cue = cues[i]!;

@@ -100,17 +100,20 @@ export type LaneKind = 'video' | 'audio' | 'rec' | 'note';
  * These are deliberately low alpha: a cue is drawn on top of the lane, and a lane that is too
  * loud makes the clip colours harder to read. Video is red, audio green, the recorder yellow,
  * matching the lane names in the gutter. Blue is not used — the selection and playhead own it.
+ *
+ * These are the same values the gutter uses in `Timeline.svelte`, so a lane reads as one band
+ * rather than two differently-tinted halves.
  */
 export function laneTint(kind: LaneKind): string | null {
   switch (kind) {
     case 'video':
-      return 'rgba(255, 79, 87, 0.07)';
+      return 'rgba(255, 79, 87, 0.042)';
     case 'audio':
-      return 'rgba(52, 229, 160, 0.07)';
+      return 'rgba(52, 229, 160, 0.042)';
     case 'rec':
-      return 'rgba(245, 181, 68, 0.08)';
+      return 'rgba(245, 181, 68, 0.048)';
     case 'note':
-      return 'rgba(139, 150, 164, 0.05)';
+      return 'rgba(139, 150, 164, 0.03)';
     default:
       return null;
   }
@@ -152,14 +155,20 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   ctx.save();
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, width, height);
+
+  // One flat shade behind every lane. Alternating light and dark bands used to separate the
+  // rows, but they read as stripes across the whole timeline; the lane line does that job.
   ctx.fillStyle = theme.background;
   ctx.fillRect(0, 0, width, height);
 
-  // Lane backgrounds: the alternating shade keeps rows apart, and the kind tint says what
-  // the row is for without having to read the gutter.
+  // The ruler gets its own band above the lanes, so its timecodes do not sit on top of the
+  // first lane's cues.
+  ctx.fillStyle = theme.laneAlt;
+  ctx.fillRect(0, 0, width, layout.header);
+  ctx.fillStyle = theme.laneLine;
+  ctx.fillRect(0, layout.header - 1, width, 1);
+
   for (const row of layout.rows) {
-    ctx.fillStyle = row.index % 2 === 0 ? theme.background : theme.laneAlt;
-    ctx.fillRect(0, row.y, width, row.h);
     const tint = laneTint(row.lane.kind);
     if (tint) {
       ctx.fillStyle = tint;
@@ -249,10 +258,11 @@ function drawRuler(ctx: CanvasRenderingContext2D, frame: Frame, theme: Theme): v
     const x = xAtTime(viewport, t);
     if (x > viewport.width) break;
     const strong = t % (10n * nsPerTick) === 0n;
+    // The grid starts under the ruler band; a line through the timecodes would cut them up.
     ctx.fillStyle = strong ? theme.gridStrong : theme.grid;
-    ctx.fillRect(Math.round(x), 0, 1, frame.layout.height);
+    ctx.fillRect(Math.round(x), frame.layout.header, 1, frame.layout.height - frame.layout.header);
     ctx.fillStyle = strong ? theme.text : theme.textMuted;
-    ctx.fillText(shortTimecode(t, fps), Math.round(x) + 3, 2);
+    ctx.fillText(shortTimecode(t, fps), Math.round(x) + 3, 4);
   }
 }
 

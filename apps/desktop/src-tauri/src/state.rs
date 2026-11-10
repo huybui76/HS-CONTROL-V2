@@ -984,7 +984,10 @@ impl AppState {
             LaneKind::Rec => "R",
             LaneKind::Note => "N",
         };
-        // Number within the same kind, so deleting V2 then adding one gives V2 again.
+        // Number within the same kind, so deleting V2 then adding one gives V2 again. The
+        // recorder's first lane is the bare name "R" rather than "R1", so that name counts as
+        // number one; otherwise a second recorder lane would be called "R1" and read as coming
+        // before "R".
         let taken: Vec<&str> = folder
             .lanes
             .iter()
@@ -992,7 +995,10 @@ impl AppState {
             .map(|l| l.name.as_str())
             .collect();
         let mut n = 1u32;
-        while taken.iter().any(|name| *name == format!("{prefix}{n}")) {
+        while taken
+            .iter()
+            .any(|name| *name == format!("{prefix}{n}") || (n == 1 && *name == prefix))
+        {
             n += 1;
         }
         let lane = Lane::new(
@@ -1000,7 +1006,21 @@ impl AppState {
             format!("{prefix}{n}"),
             kind,
         );
-        let at = folder.lanes.len();
+        // Keep the lane kinds in reading order: video on top, audio in the middle, the
+        // recorder at the bottom. Inserting before the first lane of a later kind puts the
+        // new lane at the end of its own block, so a second video lane lands under the first
+        // rather than above it.
+        let rank = |kind: LaneKind| match kind {
+            LaneKind::Video => 0,
+            LaneKind::Audio => 1,
+            LaneKind::Rec => 2,
+            LaneKind::Note => 3,
+        };
+        let at = folder
+            .lanes
+            .iter()
+            .position(|l| rank(l.kind) > rank(kind))
+            .unwrap_or(folder.lanes.len());
         self.edit(
             "add lane",
             Edit::InsertLane {
@@ -3049,6 +3069,35 @@ mod tests {
             dur: "500000000".into(),
         });
         assert!(added.ok, "{:?}", added.error);
+    }
+
+    #[test]
+    fn a_new_lane_lands_in_its_own_kind_block() {
+        // Adding +V must put the lane under the existing video lanes, not below the recorder,
+        // so the operator's reading order (video, audio, recorder) survives every insert.
+        let mut s = state();
+        s.apply(Command::AddFolder { name: None });
+        let order = |s: &mut AppState| -> Vec<String> {
+            folder_view_of(&s.snapshot(at(s, 0)))
+                .lanes
+                .iter()
+                .map(|l| l.name.clone())
+                .collect()
+        };
+        assert_eq!(order(&mut s), vec!["V1", "V2", "V3", "A1", "R"]);
+
+        let added = s.apply(Command::AddLane {
+            lane_kind: "video".into(),
+        });
+        assert!(added.ok, "{:?}", added.error);
+        assert_eq!(order(&mut s), vec!["V1", "V2", "V3", "V4", "A1", "R"]);
+
+        // A second recorder lane goes after the first, still below everything else.
+        let added = s.apply(Command::AddLane {
+            lane_kind: "rec".into(),
+        });
+        assert!(added.ok, "{:?}", added.error);
+        assert_eq!(order(&mut s), vec!["V1", "V2", "V3", "V4", "A1", "R", "R2"]);
     }
 
     #[test]

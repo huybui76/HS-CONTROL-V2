@@ -232,6 +232,9 @@
         <button onclick={() => void send({ kind: 'add_lane', laneKind: 'audio' })}>
           {t('timeline.addAudio')}
         </button>
+        <button onclick={() => void send({ kind: 'add_lane', laneKind: 'rec' })}>
+          {t('timeline.addRec')}
+        </button>
       </div>
 
       <div class="toolbar">

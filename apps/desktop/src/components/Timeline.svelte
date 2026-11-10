@@ -31,6 +31,7 @@
     movedStart,
     resizedDuration,
     resizedStart,
+    RULER_HEIGHT,
     scrollBy,
     timeAtX,
     zoomAt,
@@ -629,8 +630,9 @@
   let _ = ns;
 </script>
 
-<div class="timeline" bind:this={wrap}>
+<div class="timeline" bind:this={wrap} style="--ruler-height: {RULER_HEIGHT}px">
   <div class="gutter">
+    <div class="gutterhead"></div>
     {#each baseLayout.rows as row (row.lane.id)}
       <div
         class="lane"
@@ -731,15 +733,15 @@
     right: 0;
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 0 5px 0 7px;
+    gap: 2px;
+    padding: 0 3px 0 4px;
     box-sizing: border-box;
     border-bottom: 1px solid #13181e;
     overflow: hidden;
   }
   .lname {
     font-size: 9.5px;
-    flex: 1 1 auto;
+    flex: 0 0 auto;
     min-width: 0;
     font-weight: 800;
     letter-spacing: 0.03em;
@@ -760,15 +762,15 @@
   /* The row is tinted, not just the name, so the kind reads from across the desk. The canvas
      uses the same tints (`laneTint` in `render.ts`), so the gutter and the lane line up. */
   .lane.v {
-    background: rgba(255, 79, 87, 0.07);
+    background: rgba(255, 79, 87, 0.042);
     border-left: 2px solid var(--danger);
   }
   .lane.a {
-    background: rgba(52, 229, 160, 0.07);
+    background: rgba(52, 229, 160, 0.042);
     border-left: 2px solid var(--ok);
   }
   .lane.r {
-    background: rgba(245, 181, 68, 0.08);
+    background: rgba(245, 181, 68, 0.048);
     border-left: 2px solid var(--warn);
   }
   .lock,
@@ -785,15 +787,22 @@
   .lock.on {
     color: var(--warn);
   }
-  .rm {
-    margin-left: auto;
-  }
   .rm:hover:not(:disabled) {
     color: var(--danger);
   }
   .rm:disabled {
     opacity: 0.3;
     cursor: default;
+  }
+  /* The top-left cell above the lanes, level with the ruler band. */
+  .gutterhead {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--ruler-height);
+    box-sizing: border-box;
+    border-bottom: 1px solid var(--line);
   }
   .hint {
     position: absolute;

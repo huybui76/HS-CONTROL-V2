@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The usage strings macOS shows when the app first asks for a protected resource.
+
+  Each one explains why in the operator's terms, because the dialog appears at the worst
+  possible moment — the first time the app opens the audio interface, usually minutes before a
+  show — and "HS Control would like to access the microphone" with no reason reads as a fault.
+-->
+<plist version="1.0">
+  <dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>HS Control reads the LTC timecode from your audio interface to keep the show in sync.</string>
+
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>HS Control talks to Resolume and to the backup machine on the show network, and serves the web remote on it.</string>
+
+    <key>NSBonjourServices</key>
+    <array>
+      <string>_http._tcp</string>
+    </array>
+
+    <key>NSHighResolutionCapable</key>
+    <true/>
+
+    <!-- A show machine is never the foreground app; appearing in the Dock is expected. -->
+    <key>LSUIElement</key>
+    <false/>
+  </dict>
+</plist>

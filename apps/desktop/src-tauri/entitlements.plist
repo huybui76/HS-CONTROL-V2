@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for the hardened runtime.
+
+  A show computer does three things that the default sandbox forbids: it reads audio input for
+  LTC, it talks to every machine on the LAN (OSC to Resolume, the web remote, the backup
+  beacon), and it advertises itself over Bonjour so a tablet can find it by name.
+
+  Everything else is off. The app does not need the camera, location, contacts or the
+  accessibility APIs, and leaving those entitlements out is what keeps a compromised build from
+  being able to ask for them later.
+-->
+<plist version="1.0">
+  <dict>
+    <!-- Audio input: the LTC feed arrives on an audio interface. -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+
+    <!-- Outgoing connections: OSC, the HTTP project sync, and the selftest's probes. -->
+    <key>com.apple.security.network.client</key>
+    <true/>
+
+    <!-- Incoming connections: the web remote listens, and the backup beacon binds a UDP port. -->
+    <key>com.apple.security.network.server</key>
+    <true/>
+
+    <!-- Bonjour (mDNS) is how the remote is reachable by name rather than by a typed IP; it
+         is covered by network.server and network.client above. -->
+
+    <!-- The project bundles are opened where the operator put them. -->
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
+
+    <!-- The hardened runtime needs this for the JIT the webview uses. -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+
+    <!-- Tauri's own runtime loads its libraries from the bundle. -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+  </dict>
+</plist>

@@ -1,0 +1,144 @@
+name: Release
+
+# Builds the installers for both platforms and attaches them to a GitHub release.
+#
+# Signing material never lives in this repository: every identity and password comes from the
+# environment, and a build without them still produces a *working* unsigned installer. That is
+# deliberate — a fork, or a release built on a machine without the certificates, should still
+# give the operator something they can install, with the warning that comes from being unsigned.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: 'Create the release as a draft'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+          - os: macos-14
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Frontend install
+        run: npm ci
+        working-directory: apps/desktop
+
+      # macOS signing and notarisation. Without the secrets the variables are empty and Tauri
+      # produces an unsigned build; with them, a notarised one.
+      - name: Import the macOS certificate
+        if: runner.os == 'macOS' && env.APPLE_CERTIFICATE != ''
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN=$RUNNER_TEMP/hs-control.keychain-db
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p actions "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p actions "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}" \
+            -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security list-keychain -d user -s "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k actions "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+      - name: Build
+        run: npm run tauri build -- --target ${{ matrix.target }}
+        working-directory: apps/desktop
+        env:
+          # macOS
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Windows: Authenticode.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # NSIS picks these up for the Authenticode step.
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+
+      - name: Collect the installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          # Tauri puts the bundles under the target triple when one is given.
+          find "target/${{ matrix.target }}/release/bundle" -type f \
+            \( -name '*.dmg' -o -name '*.app' -o -name '*.msi' -o -name '*.exe' \) \
+            -print0 2>/dev/null | while IFS= read -r -d '' file; do
+              case "$file" in
+                *.app) continue ;;
+                *) cp "$file" artifacts/ ;;
+              esac
+            done
+          # Also the plain bundles path, for a build without a triple.
+          find target/release/bundle -type f \
+            \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) \
+            -exec cp {} artifacts/ \; 2>/dev/null || true
+          ls -la artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hs-control-${{ matrix.target }}
+          path: artifacts/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: ${{ github.event.inputs.draft == 'true' || github.event_name == 'workflow_dispatch' }}
+          files: artifacts/*
+          generate_release_notes: true
+          body: |
+            ## HS Control ${{ github.ref_name }}
+
+            **Trước khi cài:** đọc `docs/show-day.md` — danh sách kiểm tra cho máy show.
+
+            * macOS: mở `.dmg`, kéo app vào Applications. Lần đầu chạy, macOS sẽ hỏi quyền
+              micro (cho LTC) và mạng LAN (cho Resolume, web remote và backup).
+            * Windows: chạy bộ cài; nó thêm rule firewall cho cổng OSC 7000, remote 4040 và
+              beacon 4100, và xoá chúng khi gỡ.
+
+            Bản không có chữ ký sẽ bị SmartScreen/Gatekeeper cảnh báo; bản phát hành chính
+            thức được ký và notarized.

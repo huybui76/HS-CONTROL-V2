@@ -56,6 +56,16 @@ pub fn hash_bytes(bytes: &[u8]) -> AssetId {
     AssetId(hex)
 }
 
+/// A fingerprint of the project's JSON, without its assets.
+///
+/// Used by the LAN layer to decide whether a backup's copy is the same show as the main's.
+/// The assets are excluded on purpose: a hash over a bundle would mean reading a song's worth
+/// of bytes to answer "are we in sync?", and the asset ids already appear in the project.
+pub fn project_hash(project: &Project) -> String {
+    let bytes = serde_json::to_vec(project).unwrap_or_default();
+    hash_bytes(&bytes).0
+}
+
 /// A normal entry name: relative, no `..`, no backslashes, no absolute path or drive letter.
 fn safe_name(name: &str) -> bool {
     !name.is_empty()

@@ -26,7 +26,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::media::Prepared;
-use crate::state::{AppState, Command, CommandResult};
+use crate::state::{AppState, Command, CommandResult, Opened};
 use crate::view::{Delta, PeaksPayload};
 
 /// Snapshot push rate the UI expects.
@@ -78,16 +78,23 @@ async fn command(
     command: Command,
 ) -> Result<CommandResult, String> {
     let shared = Arc::clone(&state);
-    let prepared = match &command {
-        Command::ImportAudio { path } => Some(prepare_import(path).await),
+    // The two slow commands do their file work before the lock is taken, so the window keeps
+    // painting and the snapshot thread keeps ticking while a song or a whole show loads.
+    let opened = match &command {
+        Command::ImportAudio { path } => Some(Prepare::Audio(prepare_import(path).await)),
+        Command::Open { path } => Some(Prepare::Show(Box::new(prepare_open(path).await))),
         _ => None,
     };
     let mut guard = state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let result = match prepared {
-        Some(Ok(prepared)) => guard.import_prepared(prepared),
-        Some(Err(why)) => CommandResult::failed(why),
+    let result = match opened {
+        Some(Prepare::Audio(Ok(prepared))) => guard.import_prepared(prepared),
+        Some(Prepare::Audio(Err(why))) => CommandResult::failed(why),
+        Some(Prepare::Show(opened)) => match *opened {
+            Ok(opened) => guard.install_show(opened),
+            Err(why) => CommandResult::failed(why),
+        },
         None => guard.apply(command),
     };
     guard.sync_remote(Arc::clone(&shared));
@@ -102,6 +109,15 @@ async fn command(
     Ok(result)
 }
 
+/// Work that happens off the UI thread before a command takes the state lock.
+///
+/// The show variant is boxed because an `Opened` is a whole project and its decoded songs,
+/// and clippy is right that carrying it inline in an enum the size of a path would be waste.
+enum Prepare {
+    Audio(Result<Prepared, String>),
+    Show(Box<Result<Opened, String>>),
+}
+
 /// Read and decode an audio file on the blocking pool.
 ///
 /// Split out so the command above can await it without holding the state lock: a second
@@ -111,6 +127,17 @@ async fn prepare_import(path: &str) -> Result<Prepared, String> {
     tauri::async_runtime::spawn_blocking(move || media::prepare_file(Path::new(&path)))
         .await
         .map_err(|e| format!("the import task failed: {e}"))?
+}
+
+/// Read and decode a whole show on the blocking pool.
+///
+/// Opening a project decodes every song it contains, so it is the same hazard as importing
+/// one, multiplied by the number of assets.
+async fn prepare_open(path: &str) -> Result<Opened, String> {
+    let path = path.to_owned();
+    tauri::async_runtime::spawn_blocking(move || state::read_show(Path::new(&path)))
+        .await
+        .map_err(|e| format!("the open task failed: {e}"))?
 }
 
 /// Waveform peaks for one asset. Called when a clip first becomes visible; the answer is

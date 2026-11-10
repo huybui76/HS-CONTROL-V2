@@ -19,7 +19,7 @@
   import { t } from '../lib/i18n/index.svelte';
   import { draw, DARK } from '../lib/render';
   import { show } from '../lib/store.svelte';
-  import { ui } from '../lib/ui.svelte';
+  import { ui, ZOOM_MAX as uiZoomMax, ZOOM_MIN as uiZoomMin } from '../lib/ui.svelte';
   import {
     clipRect,
     cueRect,
@@ -54,12 +54,49 @@
 
   /** Width of the lane-name gutter on the left, in CSS pixels. */
   const GUTTER = 84;
+  /**
+   * Nanoseconds per pixel at 100% zoom, i.e. 14 ms per pixel.
+   *
+   * The menu bar shows the zoom as a percentage, and a percentage has to mean something
+   * absolute, so every other zoom is derived from this one number. It is chosen so the
+   * default zoom of 0.7 lands on the 20 ms/px the timeline used to start at.
+   */
+  const ZOOM_BASE = 14_000_000;
+  /**
+   * The zoom range comes from the preferences store, so the slider, the wheel and the zoom
+   * buttons cannot disagree about how far the timeline may go.
+   */
+  const ZOOM_MIN = uiZoomMin;
+  const ZOOM_MAX = uiZoomMax;
+
+  /** Nanoseconds per pixel for a zoom factor, clamped like the slider. */
+  function nsPerPixelFor(zoom: number): number {
+    return ZOOM_BASE / Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
+  }
+
+  /** The zoom factor a viewport is at, so the wheel can report it back to the slider. */
+  function zoomOf(nsPerPixel: number): number {
+    return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, ZOOM_BASE / nsPerPixel));
+  }
+
+  /** The finest and coarsest scales the zoom range can represent, for `zoomAt` and fit. */
+  const NS_MIN = nsPerPixelFor(ZOOM_MAX);
+  const NS_MAX = nsPerPixelFor(ZOOM_MIN);
+
+  /** Keep a scale inside the representable range, so `ui.zoom` can describe it exactly. */
+  function clampNsPerPixel(value: number): number {
+    return Math.min(NS_MAX, Math.max(NS_MIN, value));
+  }
 
   let canvas = $state<HTMLCanvasElement | null>(null);
   let wrap = $state<HTMLDivElement | null>(null);
   /** Width of the lane area, i.e. the canvas, which excludes the gutter. */
   let width = $state(1000);
-  let viewport = $state<Viewport>({ start: 0n, nsPerPixel: 20_000_000, width: 1000 });
+  let viewport = $state<Viewport>({
+    start: 0n,
+    nsPerPixel: nsPerPixelFor(ui.zoom),
+    width: 1000,
+  });
   let selection = $state<Set<number>>(new Set());
   let hover = $state<{ x: number; y: number } | null>(null);
   let marquee = $state<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -124,6 +161,11 @@
   const layout = $derived(layoutLanes(drawFolder, dense ? 32 : laneHeight));
   const layoutHeight = $derived(baseLayout.height);
 
+  /** How long each asset is, by id: the length an untrimmed clip is drawn at. */
+  const assetDurations = $derived(
+    new Map(show.snapshot.panel.assets.map((a) => [a.id, BigInt(a.duration)])),
+  );
+
   /** Ask for the waveform of every clip that has no cached columns yet. */
   async function loadPeaks() {
     if (!folder) return;
@@ -155,6 +197,9 @@
       playhead: show.playhead.now(),
       selection,
       peaks: waveforms,
+      // An imported clip has no trim end of its own, so the renderer needs the source length
+      // to know how wide to draw it. Without this every untrimmed clip vanished.
+      assets: assetDurations,
       dpr,
       showKeyframes: selection.size === 1,
     });
@@ -214,6 +259,25 @@
         // A new folder or a new clip means new waveforms to fetch.
         show.folderRevision;
         untrack(() => void loadPeaks());
+      });
+      $effect(() => {
+        // The menu bar's zoom slider is the one control that shows the zoom as a number, so
+        // it drives the viewport here instead of sitting there as decoration. `zoom` is read
+        // reactively; the viewport is written with the same centre the zoom was at, so
+        // typing a new value zooms around the middle of the view rather than the left edge.
+        const zoom = ui.zoom;
+        const nsPerPixel = nsPerPixelFor(zoom);
+        // `setViewport` reports a wheel zoom back through `ui.setZoom`, and the round trip
+        // through a ratio can differ by one ulp; comparing exactly would then fight itself.
+        if (Math.abs(viewport.nsPerPixel - nsPerPixel) <= nsPerPixel * 1e-9) return;
+        untrack(() => {
+          const anchorX = width / 2;
+          const anchorTime =
+            viewport.start + BigInt(Math.round(anchorX * viewport.nsPerPixel));
+          const start = anchorTime - BigInt(Math.round(anchorX * nsPerPixel));
+          viewport = { ...viewport, nsPerPixel, start: start < 0n ? 0n : start };
+          paint();
+        });
       });
       $effect(() => {
         // Selecting a cue in the sidebar highlights it here; a drag in progress keeps its
@@ -449,17 +513,30 @@
     };
   }
 
+  /**
+   * Move the viewport and keep the menu bar's zoom reading truthful.
+   *
+   * The percentage in the menu bar is the only place the zoom is displayed, and a wheel zoom
+   * would otherwise leave it showing a number that no longer describes the view. Writing the
+   * preference also persists it, so the next launch opens at the zoom that was last used.
+   */
+  function setViewport(next: Viewport) {
+    viewport = next;
+    const zoom = zoomOf(next.nsPerPixel);
+    if (Math.abs(zoom - ui.zoom) > ui.zoom * 1e-9) ui.setZoom(zoom);
+    paint();
+  }
+
   function onWheel(event: WheelEvent) {
     event.preventDefault();
     const { x } = toLocal(event);
     if (event.ctrlKey || event.metaKey) {
-      viewport = zoomAt(viewport, event.deltaY > 0 ? 1.15 : 0.87, x);
+      setViewport(zoomAt(viewport, event.deltaY > 0 ? 1.15 : 0.87, x, NS_MIN, NS_MAX));
     } else {
       // A trackpad sends both axes; the horizontal one is the one a timeline wants.
       const dx = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-      viewport = scrollBy(viewport, dx);
+      setViewport(scrollBy(viewport, dx));
     }
-    paint();
   }
 
   function onDblClick(event: MouseEvent) {
@@ -472,18 +549,16 @@
   export function zoomToFit() {
     const end = BigInt(show.snapshot.folderEnd);
     const span = end > 0n ? end : 60_000_000_000n;
-    viewport = { start: 0n, nsPerPixel: Number(span) / Math.max(1, width - 20), width };
-    paint();
+    const nsPerPixel = clampNsPerPixel(Number(span) / Math.max(1, width - 20));
+    setViewport({ start: 0n, nsPerPixel, width });
   }
 
   export function zoomIn() {
-    viewport = zoomAt(viewport, 0.8, width / 2);
-    paint();
+    setViewport(zoomAt(viewport, 0.8, width / 2, NS_MIN, NS_MAX));
   }
 
   export function zoomOut() {
-    viewport = zoomAt(viewport, 1.25, width / 2);
-    paint();
+    setViewport(zoomAt(viewport, 1.25, width / 2, NS_MIN, NS_MAX));
   }
 
   /** Add a cue on the first lane of the right kind, at the playhead. */
@@ -504,7 +579,7 @@
   const hoverClip = $derived.by(() => {
     if (!hover || !drawFolder) return null;
     for (const clip of drawFolder.clips) {
-      const rect = clipRect({ ...viewport, width }, layout, clip, 0n);
+      const rect = clipRect({ ...viewport, width }, layout, clip, assetDurations.get(clip.asset) ?? 0n);
       if (!rect) continue;
       if (hover.x >= rect.x && hover.x <= rect.x + rect.w && hover.y >= rect.y && hover.y <= rect.y + rect.h) {
         return clip;
@@ -677,10 +752,24 @@
     color: var(--danger);
   }
   .lane.a .lname {
-    color: var(--warn);
+    color: var(--ok);
   }
   .lane.r .lname {
-    color: var(--ok);
+    color: var(--warn);
+  }
+  /* The row is tinted, not just the name, so the kind reads from across the desk. The canvas
+     uses the same tints (`laneTint` in `render.ts`), so the gutter and the lane line up. */
+  .lane.v {
+    background: rgba(255, 79, 87, 0.07);
+    border-left: 2px solid var(--danger);
+  }
+  .lane.a {
+    background: rgba(52, 229, 160, 0.07);
+    border-left: 2px solid var(--ok);
+  }
+  .lane.r {
+    background: rgba(245, 181, 68, 0.08);
+    border-left: 2px solid var(--warn);
   }
   .lock,
   .rm {

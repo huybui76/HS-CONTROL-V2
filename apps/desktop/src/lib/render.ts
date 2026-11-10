@@ -76,11 +76,44 @@ export interface Frame {
   selection: ReadonlySet<number>;
   /** Waveform peaks per audio clip id: min/max pairs in -1..1. */
   peaks: ReadonlyMap<number, { min: number; max: number }[]>;
+  /**
+   * The length of each asset, by asset id.
+   *
+   * A clip that has not been trimmed has no end of its own, so its rectangle comes from the
+   * source file. Without this an untrimmed clip (which is what importing produces) would draw
+   * as zero wide and appear to be missing.
+   */
+  assets?: ReadonlyMap<string, bigint>;
   theme?: Theme;
   /** Scale for devicePixelRatio, so lines are crisp on a retina display. */
   dpr: number;
   /** Show keyframe handles on the selected Float cue. */
   showKeyframes?: boolean;
+}
+
+/** A lane's kind, as the snapshot names it. */
+export type LaneKind = 'video' | 'audio' | 'rec' | 'note';
+
+/**
+ * The wash behind a lane, so the three kinds are separable at a glance from across the desk.
+ *
+ * These are deliberately low alpha: a cue is drawn on top of the lane, and a lane that is too
+ * loud makes the clip colours harder to read. Video is red, audio green, the recorder yellow,
+ * matching the lane names in the gutter. Blue is not used — the selection and playhead own it.
+ */
+export function laneTint(kind: LaneKind): string | null {
+  switch (kind) {
+    case 'video':
+      return 'rgba(255, 79, 87, 0.07)';
+    case 'audio':
+      return 'rgba(52, 229, 160, 0.07)';
+    case 'rec':
+      return 'rgba(245, 181, 68, 0.08)';
+    case 'note':
+      return 'rgba(139, 150, 164, 0.05)';
+    default:
+      return null;
+  }
 }
 
 /** The half-open range of cues that can be visible, found by binary search. */
@@ -122,10 +155,16 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   ctx.fillStyle = theme.background;
   ctx.fillRect(0, 0, width, height);
 
-  // Lane backgrounds.
+  // Lane backgrounds: the alternating shade keeps rows apart, and the kind tint says what
+  // the row is for without having to read the gutter.
   for (const row of layout.rows) {
     ctx.fillStyle = row.index % 2 === 0 ? theme.background : theme.laneAlt;
     ctx.fillRect(0, row.y, width, row.h);
+    const tint = laneTint(row.lane.kind);
+    if (tint) {
+      ctx.fillStyle = tint;
+      ctx.fillRect(0, row.y, width, row.h);
+    }
     ctx.fillStyle = theme.laneLine;
     ctx.fillRect(0, row.y + row.h - 1, width, 1);
   }
@@ -167,8 +206,8 @@ function drawClips(ctx: CanvasRenderingContext2D, frame: Frame, theme: Theme): v
   for (const clip of folder.clips) {
     const row = layout.rows.find((r) => r.lane.id === clip.lane);
     if (!row) continue;
-    // An untrimmed clip still has to draw; the snapshot gives its length via `trimOut`.
-    const dur = clipDuration(clip, 0n);
+    // An untrimmed clip still has to draw; its length is the asset's, looked up here.
+    const dur = clipDuration(clip, frame.assets?.get(clip.asset) ?? 0n);
     if (dur === 0n) continue;
     const x0 = xAtTime(viewport, BigInt(clip.start));
     const x1 = xAtTime(viewport, BigInt(clip.start) + dur);

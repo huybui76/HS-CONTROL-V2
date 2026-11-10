@@ -9,7 +9,19 @@
  * Everything here is reactive, so a control reads it directly and a change redraws.
  */
 
-const STORAGE_KEY = 'hs-control.ui';
+/**
+ * Storage key.
+ *
+ * The zoom was a dead control until now: the slider wrote a percentage that nothing read, so
+ * every value already saved under the old key (a stray 9%, a lane height of 24 px) describes
+ * a view the operator never actually saw. Rather than inherit those, the key is versioned, so
+ * an existing install starts from the defaults once and keeps real values from then on.
+ */
+const STORAGE_KEY = 'hs-control.ui.v2';
+
+/** The zoom range, shared with the timeline so the slider and the wheel agree on limits. */
+export const ZOOM_MIN = 0.05;
+export const ZOOM_MAX = 8;
 
 export type RightTab = 'osc' | 'lan' | 'rec' | 'midi' | 'other';
 export type SideTab = 'songs' | 'music' | 'save' | 'open';
@@ -43,7 +55,7 @@ function stored(): Persisted {
     if (!raw) return { ...DEFAULTS };
     const parsed = JSON.parse(raw) as Partial<Persisted>;
     return {
-      zoom: clamp(parsed.zoom ?? DEFAULTS.zoom, 0.2, 4),
+      zoom: clamp(parsed.zoom ?? DEFAULTS.zoom, ZOOM_MIN, ZOOM_MAX),
       laneHeight: clamp(parsed.laneHeight ?? DEFAULTS.laneHeight, 24, 96),
       volume: clamp(parsed.volume ?? DEFAULTS.volume, 0, 1),
       compact: parsed.compact ?? DEFAULTS.compact,
@@ -75,6 +87,8 @@ class UiStore {
   menu = $state<string | null>(null);
   /** The strip's collapse, for a small screen or a second monitor. */
   stripOpen = $state(true);
+  /** Pending write of the preferences; a wheel zoom changes them many times a second. */
+  private saveTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
     const saved = stored();
@@ -89,6 +103,11 @@ class UiStore {
   /** Persist. Called from the setters below rather than from an effect, because a drag
    *  writes many values and only the last one needs to reach disk. */
   private save(): void {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => this.write(), 250);
+  }
+
+  private write(): void {
     try {
       globalThis.localStorage?.setItem(
         STORAGE_KEY,
@@ -107,7 +126,7 @@ class UiStore {
   }
 
   setZoom(value: number): void {
-    this.zoom = clamp(value, 0.2, 4);
+    this.zoom = clamp(value, ZOOM_MIN, ZOOM_MAX);
     this.save();
   }
 

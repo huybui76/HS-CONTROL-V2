@@ -391,15 +391,15 @@ impl AppState {
         folder.color = "#5ea1ff".into();
         let v1 = LaneId(2);
         let v2 = LaneId(3);
-        let a1 = LaneId(4);
-        let rec = LaneId(5);
-        let note = LaneId(6);
+        let v3 = LaneId(4);
+        let a1 = LaneId(5);
+        let rec = LaneId(6);
         folder.lanes = vec![
             hs_model::Lane::new(v1, "V1", LaneKind::Video),
             hs_model::Lane::new(v2, "V2", LaneKind::Video),
+            hs_model::Lane::new(v3, "V3", LaneKind::Video),
             hs_model::Lane::new(a1, "A1", LaneKind::Audio),
-            hs_model::Lane::new(rec, "REC", LaneKind::Rec),
-            hs_model::Lane::new(note, "NOTE", LaneKind::Note),
+            hs_model::Lane::new(rec, "R", LaneKind::Rec),
         ];
         let mut id = 10u64;
         let mut push =
@@ -1063,11 +1063,25 @@ impl AppState {
         // count and kept unique rather than taken from whatever the user typed.
         let n = project.folders.len() + 1;
         let id = unique_folder_id(project, &format!("SONG_{n}"));
-        let folder = hs_model::Folder::new(
+        let mut folder = hs_model::Folder::new(
             FolderUid(uid),
             id,
             name.map_or_else(|| format!("Bài {n}"), str::to_owned),
         );
+        // A new song opens on the lanes an operator actually records to: three video lanes
+        // for clips, one audio lane for the backing track, and one for the recorder. Ids come
+        // from the project counter so they cannot collide with anything already in the show.
+        let lanes = [
+            ("V1", LaneKind::Video),
+            ("V2", LaneKind::Video),
+            ("V3", LaneKind::Video),
+            ("A1", LaneKind::Audio),
+            ("R", LaneKind::Rec),
+        ];
+        for (offset, (name, kind)) in lanes.into_iter().enumerate() {
+            let id = LaneId(project.next_id + 1 + offset as u64);
+            folder.lanes.push(hs_model::Lane::new(id, name, kind));
+        }
         let at = project.folders.len();
         let result = self.edit("add song", Edit::InsertFolder { at, folder });
         if result.ok {
@@ -2550,6 +2564,16 @@ mod tests {
             r#"{"kind":"set_lan","enabled":true}"#,
             r#"{"kind":"set_lan","enabled":true,"role":"backup","takeoverMs":800}"#,
             r#"{"kind":"claim_show"}"#,
+            r#"{"kind":"add_lane","laneKind":"video"}"#,
+            r#"{"kind":"add_lane","laneKind":"audio"}"#,
+            r#"{"kind":"add_lane","laneKind":"rec"}"#,
+            r#"{"kind":"remove_lane","lane":2}"#,
+            r#"{"kind":"set_lane_lock","lane":2,"locked":true}"#,
+            r#"{"kind":"add_folder","name":null}"#,
+            r#"{"kind":"add_folder","name":"Encore"}"#,
+            r#"{"kind":"remove_folder","uid":1}"#,
+            r#"{"kind":"send_osc","address":"/hs/ping"}"#,
+            r#"{"kind":"send_osc","address":"/hs/cue","args":[1,"a",0.5]}"#,
         ];
         for case in cases {
             let parsed: Command =
@@ -2688,10 +2712,15 @@ mod tests {
         let folder = folder_view_of(&snap);
         assert_eq!(folder.lanes.len(), 5);
         assert_eq!(folder.cues.len(), 5);
+        // Three video lanes, one audio lane and one for the recorder: the set the operator
+        // asked a new song to open with, and the demo shows the same shape.
+        let kinds: Vec<&str> = folder.lanes.iter().map(|l| l.kind).collect();
+        assert_eq!(kinds, vec!["video", "video", "video", "audio", "rec"]);
+        assert_eq!(folder.lanes.last().unwrap().name, "R");
+        assert!(folder.lanes.iter().all(|l| l.name != "NOTE"));
         assert!(folder.cues.iter().any(|c| c.mode == "float"));
         assert_eq!(folder.clips.len(), 1, "the demo has an audio clip");
         assert_eq!(snap.panel.assets.len(), 1);
-        // The waveform is computed from the WAV, not stubbed.
         let asset = snap.panel.assets[0].id.clone();
         let peaks = s.peaks(&asset).unwrap();
         assert!(peaks.frames > 0);
@@ -2891,6 +2920,32 @@ mod tests {
         assert_eq!(folder_view_of(&s.snapshot(at(&s, 0))).cues[0].lane, 3);
         edit_first_cue(&mut s, |c| c.lane = 999);
         assert_eq!(folder_view_of(&s.snapshot(at(&s, 0))).cues[0].lane, 3);
+    }
+
+    #[test]
+    fn a_new_song_opens_with_three_video_lanes_an_audio_lane_and_a_recorder_lane() {
+        let mut s = state();
+        let result = s.apply(Command::AddFolder { name: None });
+        assert!(result.ok, "{:?}", result.error);
+        let folder = folder_view_of(&s.snapshot(at(&s, 0)));
+        assert_eq!(folder.name, "Bài 2");
+        let names: Vec<&str> = folder.lanes.iter().map(|l| l.name.as_str()).collect();
+        let kinds: Vec<&str> = folder.lanes.iter().map(|l| l.kind).collect();
+        assert_eq!(names, vec!["V1", "V2", "V3", "A1", "R"]);
+        assert_eq!(kinds, vec!["video", "video", "video", "audio", "rec"]);
+        assert!(
+            !folder.lanes.iter().any(|l| l.kind == "note"),
+            "the NOTE lane is gone from a fresh song"
+        );
+        // The lanes must be usable straight away, and the ids must not collide with the
+        // demo song's, or the first cue added would be rejected.
+        let lane = folder.lanes[0].id;
+        let added = s.apply(Command::AddCue {
+            lane,
+            start: "0".into(),
+            dur: "500000000".into(),
+        });
+        assert!(added.ok, "{:?}", added.error);
     }
 
     #[test]

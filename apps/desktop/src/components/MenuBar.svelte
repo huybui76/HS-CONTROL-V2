@@ -11,7 +11,7 @@
   import { t } from '../lib/i18n/index.svelte';
   import { i18n } from '../lib/i18n/index.svelte';
   import { show } from '../lib/store.svelte';
-  import { ui } from '../lib/ui.svelte';
+  import { ui, ZOOM_MAX, ZOOM_MIN } from '../lib/ui.svelte';
   import type { Command } from '../lib/types';
   import type { FpsId } from '../lib/fps';
 
@@ -236,8 +236,8 @@
       <span class="ic">◇</span>
       <input
         type="range"
-        min="20"
-        max="300"
+        min={Math.round(ZOOM_MIN * 100)}
+        max={Math.round(ZOOM_MAX * 100)}
         value={Math.round(ui.zoom * 100)}
         oninput={(e) => ui.setZoom(Number(e.currentTarget.value) / 100)}
         aria-label={t('strip.zoom')}

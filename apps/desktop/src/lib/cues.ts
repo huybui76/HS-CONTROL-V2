@@ -44,6 +44,7 @@ export function toIncoming(cue: CueView, changes: Partial<CueView> = {}): Incomi
     muted: merged.muted,
     address: merged.address,
     mode: merged.mode,
+    ...(merged.args && merged.args.length > 0 ? { args: merged.args } : {}),
     color: merged.color,
     note: merged.note,
     ...(merged.chase ? { chase: merged.chase } : {}),

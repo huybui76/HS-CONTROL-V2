@@ -47,20 +47,21 @@ export interface Theme {
   keyframe: string;
 }
 
+/** The palette the canvas draws with, kept in step with `app.css`. */
 export const DARK: Theme = {
-  background: '#0b0d13',
-  laneAlt: '#111521',
-  laneLine: '#1e2433',
-  grid: '#171c28',
+  background: '#0b0e12',
+  laneAlt: '#0e1219',
+  laneLine: '#13181e',
+  grid: '#151a21',
   gridStrong: '#2a3346',
-  text: '#e8ecf4',
-  textMuted: '#8b93a7',
+  text: '#e9eef5',
+  textMuted: '#8b96a4',
   cueBody: '#1d2536',
   cueText: '#0b0d13',
   selected: '#ffffff',
-  playhead: '#ff4d4d',
-  waveform: '#5ee2b0',
-  clip: '#22304a',
+  playhead: '#ff4f57',
+  waveform: '#37d9c4',
+  clip: '#1b2b3d',
   muted: '#3a3f4d',
   keyframe: '#ffffff',
 };

@@ -192,6 +192,33 @@ pub enum Command {
         #[serde(rename = "cueId")]
         cue_id: u64,
     },
+    /// Add a lane of a kind to the selected folder. The id is allocated here so the UI
+    /// never has to guess one.
+    AddLane {
+        #[serde(rename = "laneKind")]
+        lane_kind: String,
+    },
+    RemoveLane {
+        lane: u64,
+    },
+    SetLaneLock {
+        lane: u64,
+        locked: bool,
+    },
+    /// Add an empty song after the last one.
+    AddFolder {
+        name: Option<String>,
+    },
+    RemoveFolder {
+        uid: u64,
+    },
+    /// Send one OSC message now, so an operator can confirm a destination without waiting
+    /// for a cue. Never moves the transport.
+    SendOsc {
+        address: String,
+        #[serde(default)]
+        args: Vec<serde_json::Value>,
+    },
 }
 
 /// A cue as the UI sends it back. Everything the inspector can change is here, so one
@@ -209,6 +236,8 @@ pub struct IncomingCue {
     pub mode: String,
     pub color: String,
     pub note: String,
+    #[serde(default)]
+    pub args: Option<Vec<serde_json::Value>>,
     pub chase: Option<String>,
     #[serde(default)]
     pub keys: Option<Vec<IncomingKey>>,
@@ -246,6 +275,10 @@ pub struct CommandResult {
     /// The saved/opened path, when the command touched the filesystem.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// A short confirmation for something that worked but left no path behind, e.g. a test
+    /// OSC message that reached three outputs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 impl CommandResult {
@@ -254,6 +287,7 @@ impl CommandResult {
             ok: true,
             error: None,
             path: None,
+            message: None,
         }
     }
 
@@ -262,6 +296,16 @@ impl CommandResult {
             ok: true,
             error: None,
             path: Some(path.into()),
+            message: None,
+        }
+    }
+
+    pub fn ok_message(message: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            path: None,
+            message: Some(message.into()),
         }
     }
 
@@ -270,6 +314,7 @@ impl CommandResult {
             ok: false,
             error: Some(why.into()),
             path: None,
+            message: None,
         }
     }
 }
@@ -906,8 +951,170 @@ impl AppState {
                 cue.midi = None;
                 return self.edit("clear MIDI binding", Edit::SetCue { cue });
             }
+            Command::AddLane { lane_kind } => return self.add_lane(&lane_kind),
+            Command::RemoveLane { lane } => return self.remove_lane(lane),
+            Command::SetLaneLock { lane, locked } => return self.set_lane_lock(lane, locked),
+            Command::AddFolder { name } => return self.add_folder(name.as_deref()),
+            Command::RemoveFolder { uid } => return self.remove_folder(uid),
+            Command::SendOsc { address, args } => return self.send_osc(&address, args),
         }
         CommandResult::ok()
+    }
+
+    /// Add a lane to the selected folder. The kind decides the name prefix, so two video
+    /// lanes are V1 and V2 rather than both "Lane".
+    fn add_lane(&mut self, kind: &str) -> CommandResult {
+        use hs_model::Lane;
+        let Some(uid) = self.folder else {
+            return CommandResult::failed("select a song first");
+        };
+        let Some(folder) = self.doc.project().folder(uid) else {
+            return CommandResult::failed("the song is gone");
+        };
+        let kind = match kind {
+            "video" => LaneKind::Video,
+            "audio" => LaneKind::Audio,
+            "rec" => LaneKind::Rec,
+            "note" => LaneKind::Note,
+            _ => return CommandResult::failed(format!("unknown lane kind {kind:?}")),
+        };
+        let prefix = match kind {
+            LaneKind::Video => "V",
+            LaneKind::Audio => "A",
+            LaneKind::Rec => "R",
+            LaneKind::Note => "N",
+        };
+        // Number within the same kind, so deleting V2 then adding one gives V2 again.
+        let taken: Vec<&str> = folder
+            .lanes
+            .iter()
+            .filter(|l| l.kind == kind)
+            .map(|l| l.name.as_str())
+            .collect();
+        let mut n = 1u32;
+        while taken.iter().any(|name| *name == format!("{prefix}{n}")) {
+            n += 1;
+        }
+        let lane = Lane::new(
+            LaneId(self.doc.project().next_id),
+            format!("{prefix}{n}"),
+            kind,
+        );
+        let at = folder.lanes.len();
+        self.edit(
+            "add lane",
+            Edit::InsertLane {
+                folder: uid,
+                at,
+                lane,
+            },
+        )
+    }
+
+    fn remove_lane(&mut self, lane: u64) -> CommandResult {
+        let Some(uid) = self.folder else {
+            return CommandResult::failed("select a song first");
+        };
+        let Some(folder) = self.doc.project().folder(uid) else {
+            return CommandResult::failed("the song is gone");
+        };
+        // The last lane has to stay: a folder with no lanes cannot hold a cue and the editor
+        // would have nowhere to put the next one.
+        if folder.lanes.len() <= 1 {
+            return CommandResult::failed("a song needs at least one lane");
+        }
+        self.edit(
+            "remove lane",
+            Edit::RemoveLane {
+                folder: uid,
+                lane: LaneId(lane),
+            },
+        )
+    }
+
+    fn set_lane_lock(&mut self, lane: u64, locked: bool) -> CommandResult {
+        let Some(uid) = self.folder else {
+            return CommandResult::failed("select a song first");
+        };
+        let Some(existing) = self
+            .doc
+            .project()
+            .folder(uid)
+            .and_then(|f| f.lane(LaneId(lane)))
+            .cloned()
+        else {
+            return CommandResult::failed("no such lane");
+        };
+        let mut next = existing;
+        next.locked = locked;
+        self.edit(
+            "lock lane",
+            Edit::SetLane {
+                folder: uid,
+                lane: next,
+            },
+        )
+    }
+
+    fn add_folder(&mut self, name: Option<&str>) -> CommandResult {
+        let project = self.doc.project();
+        let uid = project.next_id;
+        // Folder ids are what `/hs/jump` and the web remote use, so they are derived from the
+        // count and kept unique rather than taken from whatever the user typed.
+        let n = project.folders.len() + 1;
+        let id = unique_folder_id(project, &format!("SONG_{n}"));
+        let folder = hs_model::Folder::new(
+            FolderUid(uid),
+            id,
+            name.map_or_else(|| format!("Bài {n}"), str::to_owned),
+        );
+        let at = project.folders.len();
+        let result = self.edit("add song", Edit::InsertFolder { at, folder });
+        if result.ok {
+            self.folder = Some(FolderUid(uid));
+        }
+        result
+    }
+
+    fn remove_folder(&mut self, uid: u64) -> CommandResult {
+        let project = self.doc.project();
+        if project.folders.len() <= 1 {
+            return CommandResult::failed("a show needs at least one song");
+        }
+        if project.folder(FolderUid(uid)).is_none() {
+            return CommandResult::failed("no such song");
+        }
+        let result = self.edit(
+            "remove song",
+            Edit::RemoveFolder {
+                uid: FolderUid(uid),
+            },
+        );
+        if result.ok && self.folder == Some(FolderUid(uid)) {
+            self.folder = self.doc.project().folders.first().map(|f| f.uid);
+        }
+        result
+    }
+
+    /// Send one message to every enabled output. The values are loose JSON because the UI's
+    /// test-send field is a text box: an integer is an int, a decimal is a float, anything
+    /// else is a string.
+    fn send_osc(&mut self, address: &str, args: Vec<serde_json::Value>) -> CommandResult {
+        if let Err(e) = hs_osc::validate_address(address) {
+            return CommandResult::failed(e.to_string());
+        }
+        let values: Vec<Arg> = args.into_iter().map(json_arg).collect();
+        match self
+            .outputs
+            .send_message(&Target::All, &OscMessage::new(address.to_owned(), values))
+        {
+            Ok(report) if report.sent > 0 => {
+                CommandResult::ok_message(format!("sent to {} output(s)", report.sent))
+            }
+            Ok(report) if report.disabled > 0 => CommandResult::failed("every output is disabled"),
+            Ok(_) => CommandResult::failed("no output accepted the message"),
+            Err(e) => CommandResult::failed(e.to_string()),
+        }
     }
 
     /// Build a `RecordedCue` into the project: a Trigger by default, with the address the
@@ -933,6 +1140,10 @@ impl AppState {
         cue.address = incoming.address;
         cue.color = incoming.color;
         cue.note = incoming.note;
+        // Only the argument-taking modes can hold values; a Float cue's value is its curve.
+        let incoming_args = incoming
+            .args
+            .map(|values| values.into_iter().map(json_arg).collect::<Vec<_>>());
         cue.target = match incoming.target {
             Some(serde_json::Value::String(s)) if s == "all" => CueTarget::All,
             Some(value) => match serde_json::from_value::<OnlyTarget>(value) {
@@ -992,10 +1203,10 @@ impl AppState {
                 }
             }
             _ => {
-                let args = match &existing.mode {
+                let args = incoming_args.unwrap_or_else(|| match &existing.mode {
                     CueMode::Trigger { args, .. } => args.clone(),
                     _ => vec![Arg::Int(1)],
-                };
+                });
                 CueMode::Trigger {
                     args,
                     chase: incoming.chase.as_ref().and_then(|c| {
@@ -2197,6 +2408,55 @@ struct OnlyTarget {
     only: Vec<String>,
 }
 
+/// A JSON value from the test-send field, as an OSC argument.
+///
+/// The field is a text box, so a value arrives as a string when it does not look like a
+/// number. Turning "1" into an Int and "1.5" into a Float is what makes the button useful:
+/// Resolume's clip connect wants an int and its opacity wants a float.
+fn json_arg(value: serde_json::Value) -> Arg {
+    match value {
+        serde_json::Value::Bool(v) => Arg::Bool(v),
+        serde_json::Value::Number(v) => {
+            if let Some(i) = v.as_i64() {
+                i32::try_from(i).map_or(Arg::Long(i), Arg::Int)
+            } else {
+                #[allow(clippy::cast_possible_truncation)]
+                Arg::Float(v.as_f64().unwrap_or(0.0) as f32)
+            }
+        }
+        serde_json::Value::String(s) => match s.trim().parse::<f64>() {
+            Ok(n) if s.contains('.') =>
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                Arg::Float(n as f32)
+            }
+            Ok(n) if n.fract() == 0.0 && n.abs() < f64::from(i32::MAX) =>
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                Arg::Int(n as i32)
+            }
+            _ => Arg::Str(s),
+        },
+        serde_json::Value::Null => Arg::Nil,
+        other => Arg::Str(other.to_string()),
+    }
+}
+
+/// A folder id that is not already taken. `SONG_1` twice would break `/hs/jump`, so a
+/// collision gets a suffix rather than an error.
+fn unique_folder_id(project: &Project, wanted: &str) -> String {
+    if !project.folders.iter().any(|f| f.id == wanted) {
+        return wanted.to_owned();
+    }
+    for n in 2..1000 {
+        let candidate = format!("{wanted}_{n}");
+        if !project.folders.iter().any(|f| f.id == candidate) {
+            return candidate;
+        }
+    }
+    format!("{wanted}_{}", project.folders.len() + 1)
+}
+
 /// A serialised folder, and what it was built from.
 #[derive(Debug)]
 struct FolderCache {
@@ -2487,6 +2747,7 @@ mod tests {
             mode: cue.mode.to_string(),
             color: cue.color.clone(),
             note: cue.note.clone(),
+            args: None,
             chase: cue.chase.clone(),
             keys: cue.keys.as_ref().map(|keys| {
                 keys.iter()
@@ -2543,6 +2804,7 @@ mod tests {
                 mode: "trigger".into(),
                 color: before.color.clone(),
                 note: String::new(),
+                args: None,
                 chase: None,
                 keys: None,
                 interp: None,

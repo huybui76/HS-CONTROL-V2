@@ -1,18 +1,23 @@
 <script lang="ts">
   /**
-   * The four big clocks: current position, LTC input, next cue countdown, and how much of
-   * the folder is left.
+   * The three big clocks: current position, the next cue, and what is left.
    *
-   * The current position is interpolated from the transport anchor at the display rate, so
-   * it counts smoothly instead of stepping at the snapshot rate. Everything else is derived
-   * from the same interpolated position, so the four clocks can never disagree.
+   * There is deliberately no fourth "LTC in" clock: the LTC state lives on the strip above,
+   * where the switch that arms it is, and two places showing the same number invites
+   * comparing them. Everything here is derived from the one interpolated position, so the
+   * three can never disagree.
    */
   import { onMount } from 'svelte';
   import { fpsById } from '../lib/fps';
-  import { humanDuration } from '../lib/format';
   import { t } from '../lib/i18n/index.svelte';
   import { show } from '../lib/store.svelte';
   import { timecodeOf } from '../lib/timecode';
+  import type { Command } from '../lib/types';
+
+  interface Props {
+    oncommand?: (cmd: Command) => void;
+  }
+  let { oncommand }: Props = $props();
 
   let now = $state(0n);
 
@@ -33,109 +38,156 @@
   const countdown = $derived(
     next ? (BigInt(next.start) > now ? BigInt(next.start) - now : 0n) : null,
   );
-  const ltc = $derived(show.snapshot.status.ltc);
-  const ltcLive = $derived(ltc === 'locked' || ltc === 'freewheel');
+
+  /** Move by whole frames: the unit a cue is actually placed in. */
+  function nudge(frames: number) {
+    oncommand?.({ kind: 'nudge', frames });
+  }
 </script>
 
 <div class="clocks">
-  <div class="clock" data-testid="clock-current-box">
+  <div class="clk now">
     <span class="label">{t('clock.current')}</span>
-    <span class="value" data-testid="timecode">{timecodeOf(now, fps)}</span>
+    <div class="box">
+      <span class="tc" data-testid="timecode">{timecodeOf(now, fps)}</span>
+    </div>
   </div>
-  <div class="clock" class:dim={!ltcLive}>
-    <span class="label">
-      {t('clock.ltcIn')}
-      {#if ltc === 'no_signal' || ltc === 'none'}
-        <span class="badge warn">{t('status.ltcNoSignal')}</span>
-      {/if}
-      {#if ltc === 'freewheel'}<span class="badge warn">{t('status.ltcFreewheel')}</span>{/if}
-      {#if ltc === 'locked'}<span class="badge ok">{t('status.ltcLocked')}</span>{/if}
-    </span>
-    <span class="value small" class:mono={true}>
-      {ltc === 'none' ? t('clock.noLtc') : timecodeOf(now, fps)}
-    </span>
-  </div>
-  <div class="clock">
+
+  <div class="clk next">
     <span class="label">{t('clock.next')}</span>
-    <span class="value small" data-testid="clock-next">
+    <div class="row">
+      <div class="box">
+        <span class="tc" data-testid="clock-next">
+          {next ? timecodeOf(BigInt(next.start), fps) : '—'}
+        </span>
+      </div>
       {#if next}
-        <span class="neg">-{timecodeOf(countdown ?? 0n, fps)}</span>
-        <span class="name">{next.name}</span>
-      {:else}
-        —
+        <span class="name" title={next.name}>{next.name}</span>
       {/if}
-    </span>
+    </div>
   </div>
-  <div class="clock">
+
+  <div class="clk rem">
     <span class="label">{t('clock.remaining')}</span>
-    <span class="value small">{humanDuration(remaining)}</span>
+    <div class="row">
+      <button class="nudge" onclick={() => nudge(-1)} title="-1 frame" aria-label="-1 frame">
+        ⏴
+      </button>
+      <span class="step">−1</span>
+      <div class="box">
+        <span class="tc">
+          {countdown !== null ? timecodeOf(countdown, fps) : timecodeOf(remaining, fps)}
+        </span>
+      </div>
+      <span class="step">+1</span>
+      <button class="nudge" onclick={() => nudge(1)} title="+1 frame" aria-label="+1 frame">
+        ⏵
+      </button>
+    </div>
   </div>
 </div>
 
 <style>
   .clocks {
-    display: flex;
-    gap: 10px;
-    align-items: stretch;
+    display: grid;
+    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.06fr) minmax(0, 1.02fr);
+    border-bottom: 1px solid var(--line);
+    background: #0b0e12;
+    flex: none;
   }
-  .clock {
+  .clk {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: 6px 12px;
-    min-width: 148px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    border-radius: 6px;
+    gap: 7px;
+    padding: 9px 11px 11px;
+    border-right: 1px solid var(--line);
+    min-width: 0;
   }
-  .clock.dim .value {
-    color: var(--muted);
+  .clk:last-child {
+    border-right: 0;
   }
   .label {
-    display: flex;
-    gap: 6px;
-    align-items: center;
-    font-size: 10px;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.19em;
     color: var(--muted);
-    white-space: nowrap;
   }
-  .value {
-    font: 600 30px/1.05 var(--font-mono);
-    font-variant-numeric: tabular-nums;
-    color: var(--accent);
-    white-space: nowrap;
+  .now .label {
+    color: var(--accent-2);
   }
-  .value.small {
-    font-size: 18px;
-    color: var(--text);
+  .rem .label {
+    color: var(--ok);
   }
-  .value.mono {
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .box {
+    display: inline-block;
+    flex: 0 1 auto;
+    min-width: 0;
+    padding: 4px 11px;
+    border: 1px solid var(--line-2);
+    border-radius: 3px;
+    background: #0a0e12;
+    min-width: 0;
+  }
+  .now .box {
+    border-color: #2f5aa8;
+  }
+  .rem .box {
+    border-color: #1f6b52;
+  }
+  .row > .box {
+    overflow: hidden;
+  }
+  .tc {
     font-family: var(--font-mono);
+    font-size: clamp(15px, 1.62vw, 28px);
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.05;
+    white-space: nowrap;
+    overflow: hidden;
   }
-  .neg {
-    color: var(--warn);
-    margin-right: 8px;
+  .now .tc {
+    color: var(--accent-2);
+  }
+  .rem .tc {
+    color: var(--ok);
   }
   .name {
-    font-family: var(--font-sans);
-    font-size: 12px;
-    color: var(--muted);
+    font-size: 11px;
+    min-width: 0;
+    flex: 0 1 auto;
+    font-weight: 700;
+    color: #e2ebf4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .badge {
-    padding: 1px 5px;
+  .nudge {
+    width: 26px;
+    height: 26px;
     border-radius: 3px;
-    font-size: 9px;
-    letter-spacing: 0.04em;
-    text-transform: none;
+    border: 1px solid var(--line-2);
+    background: var(--panel-2);
+    color: #9aa6b3;
+    font-size: 11px;
+    cursor: pointer;
+    flex: none;
   }
-  .badge.warn {
-    background: rgba(250, 204, 21, 0.16);
-    color: var(--warn);
+  .nudge:hover {
+    color: #fff;
+    border-color: #3a4552;
   }
-  .badge.ok {
-    background: rgba(74, 222, 128, 0.14);
-    color: var(--ok);
+  .step {
+    font-size: 9.5px;
+    color: #7b8794;
+    font-variant-numeric: tabular-nums;
+    flex: none;
   }
 </style>

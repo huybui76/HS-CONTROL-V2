@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Left sidebar: folders, the cue list, and the music library.
+   * Left column: the transport, the four tabs, the song list and the cue stack.
    *
    * The cue list is ordered by start time, because that is how a cue stack is read. Dragging
    * a row moves the cue in that order: the core places it between its new neighbours, which
@@ -10,7 +10,8 @@
   import { t } from '../lib/i18n/index.svelte';
   import { sortedCues } from '../lib/cues';
   import { show } from '../lib/store.svelte';
-  import { timecodeOf } from '../lib/timecode';
+  import { timecodeOf, timecodeToNanos } from '../lib/timecode';
+  import { ui } from '../lib/ui.svelte';
   import type { Command } from '../lib/types';
 
   interface Props {
@@ -18,17 +19,18 @@
     selectedCue?: number | null;
     onselect?: (id: number | null) => void;
     onimport?: () => void;
+    onsave?: () => void;
+    onopen?: () => void;
   }
-  let { oncommand, selectedCue = null, onselect, onimport }: Props = $props();
+  let { oncommand, selectedCue = null, onselect, onimport, onsave, onopen }: Props = $props();
 
   let query = $state('');
-  let tab = $state<'cues' | 'music'>('cues');
   let dragging = $state<number | null>(null);
   let dropTarget = $state<number | null>(null);
 
   const fps = $derived(fpsById(show.snapshot.fps));
   const folder = $derived(show.snapshot.folder);
-  const matched = $derived.by(() => {
+  const matching = $derived.by(() => {
     const q = query.trim().toLowerCase();
     const all = sortedCues(folder);
     if (!q) return all;
@@ -37,9 +39,7 @@
     );
   });
   const assets = $derived(show.snapshot.panel.assets);
-  const usedAssets = $derived(
-    new Set((folder?.clips ?? []).map((c) => c.asset)),
-  );
+  const usedAssets = $derived(new Set((folder?.clips ?? []).map((c) => c.asset)));
 
   function dragStart(event: DragEvent, id: number) {
     dragging = id;
@@ -72,88 +72,136 @@
   function addClip(asset: string) {
     const audio = folder?.lanes.find((l) => l.kind === 'audio');
     if (!audio) return;
-    const start = show.playhead.now().toString();
-    oncommand?.({ kind: 'add_clip', asset, lane: audio.id, start });
+    oncommand?.({ kind: 'add_clip', asset, lane: audio.id, start: show.playhead.now().toString() });
   }
+
+  function setOffset(text: string) {
+    if (!folder) return;
+    const value = timecodeToNanos(text.trim(), fps);
+    if (value !== null) {
+      oncommand?.({ kind: 'set_folder_offset', uid: folder.uid, offset: value.toString() });
+    }
+  }
+
+  const offsetLabel = $derived(folder ? timecodeOf(BigInt(folder.offset), fps) : '—');
+
+  /** Add a cue on the first lane of a kind, at the playhead. */
+  function addCue(kind: 'video' | 'audio' = 'video') {
+    const lane = folder?.lanes.find((l) => l.kind === kind) ?? folder?.lanes[0];
+    if (!lane) return;
+    oncommand?.({
+      kind: 'add_cue',
+      lane: lane.id,
+      start: show.playhead.now().toString(),
+      dur: (BigInt(fps.den) * 1_000_000_000n * 2n / BigInt(fps.num)).toString(),
+    });
+  }
+
+  /** Inline icons rather than glyphs: a missing glyph in the operator's font is an empty box
+   *  on a control panel, and half of these symbols are not in the system font. */
+  const tabs = $derived([
+    {
+      id: 'songs' as const,
+      label: t('side.songs'),
+      path: 'M3 4h10M3 8h10M3 12h6',
+    },
+    {
+      id: 'music' as const,
+      label: t('side.music'),
+      path: 'M6 12V4l6-1v8M6 12a1.6 1.6 0 11-3.2 0 1.6 1.6 0 013.2 0zM12 11a1.6 1.6 0 11-3.2 0 1.6 1.6 0 013.2 0z',
+    },
+    {
+      id: 'save' as const,
+      label: t('side.saveTab'),
+      path: 'M3 3h8l2 2v8H3zM6 3v4h4V3M6 13V9h4v4',
+    },
+    {
+      id: 'open' as const,
+      label: t('side.openTab'),
+      path: 'M2 5h5l1.5 2H14v6H2z',
+    },
+  ]);
 </script>
 
 <aside class="sidebar" aria-label={t('side.cues')}>
-  <div class="tabs" role="tablist">
+  <div class="transport" role="toolbar" aria-label={t('transport.toolbar')}>
     <button
-      role="tab"
-      aria-selected={tab === 'cues'}
-      class:active={tab === 'cues'}
-      onclick={() => (tab = 'cues')}>{t('side.cues')}</button
+      class="tb"
+      onclick={() => oncommand?.({ kind: 'seek', position: '0' })}
+      title={t('transport.return')}
+      aria-label={t('transport.return')}
     >
+      <svg viewBox="0 0 16 16"><path d="M3.5 3v10M13 3L5.5 8 13 13z" /></svg>
+    </button>
     <button
-      role="tab"
-      aria-selected={tab === 'music'}
-      class:active={tab === 'music'}
-      onclick={() => (tab = 'music')}>{t('side.music')}</button
+      class="tb play"
+      onclick={() =>
+        oncommand?.(
+          show.snapshot.transport.state === 'playing' ? { kind: 'pause' } : { kind: 'play' },
+        )}
+      title={show.snapshot.transport.state === 'playing' ? t('transport.pause') : t('transport.play')}
+      aria-label={show.snapshot.transport.state === 'playing' ? t('transport.pause') : t('transport.play')}
     >
+      {#if show.snapshot.transport.state === 'playing'}
+        <svg viewBox="0 0 16 16"><rect x="4" y="3" width="3" height="10" /><rect x="9" y="3" width="3" height="10" /></svg>
+      {:else}
+        <svg viewBox="0 0 16 16"><path d="M5 3l8 5-8 5z" /></svg>
+      {/if}
+    </button>
+    <button
+      class="tb stop"
+      onclick={() => oncommand?.({ kind: 'stop' })}
+      title={t('transport.stop')}
+      aria-label={t('transport.stop')}
+    >
+      <svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1" /></svg>
+    </button>
+    <button
+      class="tb"
+      onclick={() => oncommand?.({ kind: 'undo' })}
+      title={t('menu.undo')}
+      aria-label={t('menu.undo')}
+    >
+      <svg viewBox="0 0 16 16"><path d="M4 8h6a3 3 0 010 6H7M4 8l3-3M4 8l3 3" /></svg>
+    </button>
   </div>
 
-  {#if tab === 'cues'}
-    <label class="search">
-      <span class="sr">{t('side.search')}</span>
-      <input placeholder={t('side.searchPlaceholder')} bind:value={query} />
-    </label>
+  <div class="tabs" role="tablist">
+    {#each tabs as tab (tab.id)}
+      <button
+        role="tab"
+        aria-selected={ui.sideTab === tab.id}
+        class:on={ui.sideTab === tab.id}
+        onclick={() => {
+          ui.setSideTab(tab.id);
+          if (tab.id === 'save') onsave?.();
+          if (tab.id === 'open') onopen?.();
+        }}
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d={tab.path} /></svg>
+        <span>{tab.label}</span>
+      </button>
+    {/each}
+  </div>
 
-    <div class="folders">
-      {#each show.snapshot.folders as f (f.uid)}
-        <button
-          class="folder"
-          class:active={f.uid === folder?.uid}
-          onclick={() => oncommand?.({ kind: 'select_folder', uid: f.uid })}
-        >
-          <span class="dot" style="background: {f.color}"></span>
-          <span class="fname">{f.name}</span>
-          <span class="fid">{f.id}</span>
-        </button>
-      {/each}
-      {#if show.snapshot.folders.length === 0}
-        <p class="empty">{t('side.noFolders')}</p>
-      {/if}
-    </div>
+  <div class="rowtools">
+    <button onclick={() => addCue('video')} disabled={!folder}>{t('side.addCue')}</button>
+    <button onclick={() => oncommand?.({ kind: 'add_folder', name: null })}>
+      {t('side.addSong')}
+    </button>
+    <button
+      class="del"
+      onclick={() => folder && oncommand?.({ kind: 'remove_folder', uid: folder.uid })}
+      disabled={!folder || show.snapshot.folders.length <= 1}
+      title={t('menu.deleteFolder')}
+    >
+      {t('side.delete')}
+    </button>
+  </div>
 
-    <ol class="cues" ondragover={(e) => e.preventDefault()}>
-      {#each matched as cue (cue.id)}
-        <li
-          draggable="true"
-          ondragstart={(e) => dragStart(e, cue.id)}
-          ondragover={(e) => dragOver(e, cue.id)}
-          ondragleave={() => (dropTarget = null)}
-          ondrop={(e) => drop(e, cue.id)}
-          ondragend={dropping}
-          class:dragging={dragging === cue.id}
-          class:target={dropTarget === cue.id}
-        >
-          <button
-            class="cue"
-            class:active={cue.id === selectedCue}
-            class:muted={cue.muted}
-            onclick={() => onselect?.(cue.id)}
-            ondblclick={() => oncommand?.({ kind: 'seek', position: cue.start })}
-            title={cue.address}
-          >
-            <span class="dot" style="background: {cue.color}"></span>
-            <span class="name">{cue.name || cue.address || t('side.untitledCue')}</span>
-            <span class="time">{timecodeOf(BigInt(cue.start), fps)}</span>
-            <span class="mode">{cue.mode[0]?.toUpperCase()}</span>
-          </button>
-        </li>
-      {/each}
-    </ol>
-    {#if matched.length === 0 && folder}
-      <p class="empty">{query.trim() ? t('side.noMatch') : t('side.noCues')}</p>
-    {/if}
-    {#if matched.length > 1}
-      <p class="hint">{t('side.dragHint')}</p>
-    {/if}
-  {:else}
+  {#if ui.sideTab === 'music'}
     <div class="music">
       <button class="import" onclick={() => onimport?.()}>{t('side.import')}</button>
-      <p class="empty">{t('side.dropMusicHint')}</p>
       {#if assets.length === 0}
         <p class="empty">{t('side.emptyImport')}</p>
       {:else}
@@ -178,50 +226,278 @@
           {/each}
         </ul>
       {/if}
-      <div class="drop" role="note" aria-label={t('side.dropMusic')}>{t('side.dropMusic')}</div>
+      <div class="drop" role="note">{t('side.dropMusic')}</div>
     </div>
+  {:else}
+    <div class="folders">
+      {#each show.snapshot.folders as f (f.uid)}
+        <button
+          class="folder"
+          class:active={f.uid === folder?.uid}
+          onclick={() => oncommand?.({ kind: 'select_folder', uid: f.uid })}
+        >
+          <span class="dot" style="background: {f.color}"></span>
+          <span class="fname">{f.name}</span>
+          <span class="badge">{f.id}</span>
+        </button>
+      {/each}
+    </div>
+
+    <label class="offsetrow">
+      <span>{t('side.offset')}</span>
+      <input
+        class="mono"
+        value={offsetLabel}
+        onchange={(e) => setOffset(e.currentTarget.value)}
+        aria-label={t('side.offset')}
+        disabled={!folder}
+      />
+    </label>
+
+    <label class="search">
+      <span class="sr">{t('side.search')}</span>
+      <input placeholder={t('side.searchPlaceholder')} bind:value={query} />
+    </label>
+
+    <ol class="cues" ondragover={(e) => e.preventDefault()}>
+      {#each matching as cue (cue.id)}
+        <li
+          draggable="true"
+          ondragstart={(e) => dragStart(e, cue.id)}
+          ondragover={(e) => dragOver(e, cue.id)}
+          ondragleave={() => (dropTarget = null)}
+          ondrop={(e) => drop(e, cue.id)}
+          ondragend={dropping}
+          class:dragging={dragging === cue.id}
+          class:target={dropTarget === cue.id}
+        >
+          <button
+            class="cue"
+            class:active={cue.id === selectedCue}
+            class:muted={cue.muted}
+            style="--cue: {cue.color}"
+            onclick={() => onselect?.(cue.id)}
+            ondblclick={() => oncommand?.({ kind: 'seek', position: cue.start })}
+            title={cue.address || t('side.noAddress')}
+          >
+            <i class="bar"></i>
+            <span class="txt">
+              <b>{cue.name || cue.address || t('side.untitledCue')}</b>
+              {#if !cue.address}
+                <small>{t('side.noAddress')}</small>
+              {:else}
+                <small class="addr">{cue.address}</small>
+              {/if}
+            </span>
+            <span class="time">{timecodeOf(BigInt(cue.start), fps)}</span>
+          </button>
+        </li>
+      {/each}
+    </ol>
+    {#if matching.length === 0}
+      <p class="empty">
+        {query.trim() ? t('side.noMatch') : folder ? t('side.noCues') : t('side.noFolders')}
+      </p>
+    {/if}
+    {#if matching.length > 1}
+      <p class="hint">{t('side.dragHint')}</p>
+    {/if}
   {/if}
 </aside>
 
 <style>
   .sidebar {
-    width: 244px;
-    flex: 0 0 244px;
+    width: 15.4%;
+    min-width: 210px;
+    max-width: 260px;
+    flex: none;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px;
-    border-right: 1px solid var(--line);
     background: var(--panel);
+    border-right: 1px solid var(--line);
     min-height: 0;
   }
-  .tabs {
+  .transport {
     display: flex;
     gap: 4px;
+    padding: 9px 9px 7px;
+  }
+  .tb {
+    flex: 1;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border-radius: 4px;
+    border: 1px solid var(--line-2);
+    background: var(--panel-3);
+    color: #cdd7e2;
+    cursor: pointer;
+  }
+  .tb:hover {
+    background: #1a212a;
+    border-color: #33404e;
+  }
+  .tb.play {
+    color: var(--ok);
+  }
+  .tb.stop {
+    color: #ff6b70;
+    border-color: #43272a;
+    background: #1d1417;
+  }
+  .tb svg {
+    width: 13px;
+    height: 13px;
+    fill: currentColor;
+    stroke: none;
+  }
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 5px;
+    padding: 0 9px 8px;
   }
   .tabs button {
-    flex: 1;
-    padding: 5px;
-    background: transparent;
-    border: 1px solid var(--line);
+    height: 38px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
     border-radius: 5px;
-    color: var(--muted);
+    border: 1px solid var(--line-2);
+    background: var(--panel-2);
+    color: #bcc7d3;
     font-size: 11px;
     cursor: pointer;
   }
-  .tabs button.active {
+  .tabs button svg {
+    width: 13px;
+    height: 13px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0.9;
+  }
+  .tabs button.on svg {
+    stroke-width: 1.7;
+  }
+  .tabs button.on {
+    background: linear-gradient(#f7c355, #eda733);
+    border-color: #f9cb6f;
+    color: #22190a;
+    font-weight: 800;
+  }
+  .rowtools {
+    display: flex;
+    gap: 5px;
+    padding: 0 9px 9px;
+  }
+  .rowtools button {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 4px;
+    border: 1px solid var(--line-2);
+    background: var(--panel-3);
+    color: #bcc8d5;
+    font-size: 10.5px;
+    cursor: pointer;
+  }
+  .rowtools button:hover:not(:disabled) {
+    border-color: #33404e;
+    color: #fff;
+  }
+  .rowtools button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .rowtools .del {
+    margin-left: auto;
+    color: #ff8588;
+    border-color: #3d2528;
+    background: #1a1214;
+  }
+  .folders {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 0 9px;
+    max-height: 110px;
+    overflow-y: auto;
+  }
+  .folder {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    background: transparent;
     color: var(--text);
-    border-color: var(--accent);
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .folder.active {
+    border-color: #2b4468;
+    background: #131b26;
+  }
+  .folder .fname {
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .folder .badge {
+    margin-left: auto;
+    padding: 1px 6px;
+    border-radius: 8px;
+    background: #26313d;
+    color: #9fadbc;
+    font: 9px var(--font-mono);
+  }
+  .offsetrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 11px 6px;
+  }
+  .offsetrow span {
+    font-size: 9px;
+    letter-spacing: 0.17em;
+    color: var(--muted-2);
+    font-weight: 700;
+  }
+  .offsetrow input {
+    flex: 1;
+    min-width: 0;
+    height: 25px;
+    padding: 0 7px;
+    border: 1px solid var(--line-2);
+    border-radius: 3px;
+    background: #0a0e12;
+    color: var(--warn);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .offsetrow input:disabled {
+    color: var(--muted-2);
+  }
+  .search {
+    padding: 0 11px 7px;
   }
   .search input {
     width: 100%;
     box-sizing: border-box;
-    padding: 6px 8px;
+    padding: 5px 8px;
     background: var(--panel-2);
     border: 1px solid var(--line);
-    border-radius: 5px;
+    border-radius: 4px;
     color: var(--text);
-    font-size: 12px;
+    font-size: 11px;
   }
   .sr {
     position: absolute;
@@ -230,42 +506,16 @@
     overflow: hidden;
     clip: rect(0 0 0 0);
   }
-  .folders {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    max-height: 132px;
-    overflow-y: auto;
-  }
-  .folder {
-    display: grid;
-    grid-template-columns: 8px 1fr auto;
-    gap: 6px;
-    align-items: center;
-    padding: 5px 7px;
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    color: var(--text);
-    font-size: 12px;
-    text-align: left;
-    cursor: pointer;
-  }
-  .folder.active {
-    border-color: var(--accent);
-    background: var(--panel-2);
-  }
-  .fid {
-    font: 9px var(--font-mono);
-    color: var(--muted);
-  }
   .cues {
     list-style: none;
     margin: 0;
-    padding: 0;
+    padding: 0 9px 9px;
     overflow-y: auto;
     flex: 1;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
   }
   .cues li.target {
     box-shadow: inset 0 2px 0 var(--accent);
@@ -274,43 +524,70 @@
     opacity: 0.45;
   }
   .cue {
-    display: grid;
-    grid-template-columns: 8px 1fr auto 14px;
-    gap: 6px;
+    display: flex;
     align-items: center;
+    gap: 7px;
     width: 100%;
-    padding: 5px 6px;
-    background: transparent;
-    border: 1px solid transparent;
+    min-height: 38px;
+    padding: 0 8px 0 0;
     border-radius: 4px;
+    border: 1px solid transparent;
+    background: #111620;
     color: var(--text);
-    font-size: 12px;
     text-align: left;
     cursor: grab;
+    overflow: hidden;
   }
   .cue:hover {
-    background: var(--panel-2);
+    background: #151c26;
   }
   .cue.active {
-    border-color: var(--accent);
-    background: var(--panel-2);
+    border-color: #3d7ffb;
+    background: #131c2b;
   }
-  .cue.muted .name {
-    color: var(--muted);
-    text-decoration: line-through;
+  .cue .bar {
+    width: 3px;
+    align-self: stretch;
+    flex: none;
+    background: var(--cue);
   }
-  .cue .name {
+  .cue .txt {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 6px 0 6px 6px;
+    flex: 1;
+  }
+  .cue b {
+    font-size: 11px;
+    font-weight: 600;
+    color: #dde6f0;
+    line-height: 1.1;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .cue .time {
-    font: 10px var(--font-mono);
-    color: var(--muted);
+  .cue small {
+    font-size: 8.5px;
+    line-height: 1.1;
+    color: #bb6669;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .cue .mode {
-    font-size: 9px;
+  .cue small.addr {
+    color: var(--muted-2);
+  }
+  .cue.muted b {
     color: var(--muted);
+    text-decoration: line-through;
+  }
+  .cue .time {
+    font: 9.5px var(--font-mono);
+    color: #6a7683;
+    font-variant-numeric: tabular-nums;
+    flex: none;
   }
   .dot {
     width: 8px;
@@ -318,20 +595,21 @@
     border-radius: 2px;
   }
   .empty {
+    margin: 6px 11px;
     color: var(--muted);
     font-size: 11px;
     line-height: 1.5;
-    margin: 0;
   }
   .hint {
-    margin: 0;
+    margin: 0 11px 8px;
     font-size: 10px;
-    color: var(--muted);
+    color: var(--muted-2);
   }
   .music {
     display: flex;
     flex-direction: column;
     gap: 8px;
+    padding: 0 9px 9px;
     min-height: 0;
     overflow-y: auto;
   }

@@ -55,6 +55,9 @@ pub struct CueView {
     pub address: String,
     pub target: serde_json::Value,
     pub mode: &'static str,
+    /// The argument the cue sends. Exposed so the inspector can show and edit "THAM SỐ"
+    /// without a second round trip.
+    pub args: Vec<serde_json::Value>,
     pub color: String,
     pub note: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -511,6 +514,32 @@ pub fn output_view(output: &hs_model::Output, status: Option<&OutputStatus>) -> 
     }
 }
 
+/// The arguments a cue sends, whichever mode it is in. The inspector shows these as
+/// "THAM SỐ"; a Float cue has none because its value comes from the curve.
+fn cue_args(c: &Cue) -> &[hs_osc::Arg] {
+    match &c.mode {
+        CueMode::Trigger { args, .. } => args,
+        CueMode::Piano { on, .. } => on,
+        CueMode::Float { .. } => &[],
+    }
+}
+
+/// One OSC argument as loose JSON, so the UI can round-trip it through the same
+/// `send_osc`/`set_cue` shape the core already parses back.
+fn arg_json(arg: &hs_osc::Arg) -> serde_json::Value {
+    use hs_osc::Arg;
+    match arg {
+        Arg::Int(v) => serde_json::json!(v),
+        Arg::Long(v) => serde_json::json!(v),
+        Arg::Float(v) => serde_json::json!(v),
+        Arg::Double(v) => serde_json::json!(v),
+        Arg::Str(s) => serde_json::json!(s),
+        Arg::Bool(b) => serde_json::json!(b),
+        Arg::Nil => serde_json::Value::Null,
+        other => serde_json::json!(format!("{other:?}")),
+    }
+}
+
 pub fn cue_view(c: &Cue) -> CueView {
     let (mode, keys, chase, interp) = match &c.mode {
         CueMode::Trigger { chase, .. } => {
@@ -548,6 +577,7 @@ pub fn cue_view(c: &Cue) -> CueView {
             CueTarget::Only(ids) => serde_json::json!({ "only": ids }),
         },
         mode,
+        args: cue_args(c).iter().map(arg_json).collect(),
         color: c.color.clone(),
         note: c.note.clone(),
         keys,

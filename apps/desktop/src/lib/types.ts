@@ -47,6 +47,8 @@ export interface CueView {
   address: string;
   target: CueTarget;
   mode: CueModeName;
+  /** The argument the cue sends, as loose JSON (`1`, `0.5`, `"text"`). */
+  args?: unknown[];
   color: string;
   note: string;
   /** Float curve points, only for Float cues. */
@@ -301,6 +303,8 @@ export interface CommandResult {
   ok: boolean;
   error?: string;
   path?: string;
+  /** A short confirmation for a command that succeeded without touching a file. */
+  message?: string;
 }
 
 /** Everything the inspector can change about one cue, sent back whole. */
@@ -313,6 +317,8 @@ export interface IncomingCue {
   muted: boolean;
   address: string;
   mode: CueModeName;
+  /** The argument the cue sends, as loose JSON (`1`, `0.5`, `"text"`). */
+  args?: unknown[];
   color: string;
   note: string;
   chase?: Nanos;
@@ -377,7 +383,13 @@ export type Command =
       takeoverMs?: number;
       followMain?: boolean;
     }
-  | { kind: 'claim_show' };
+  | { kind: 'claim_show' }
+  | { kind: 'add_lane'; laneKind: 'video' | 'audio' | 'rec' | 'note' }
+  | { kind: 'remove_lane'; lane: number }
+  | { kind: 'set_lane_lock'; lane: number; locked: boolean }
+  | { kind: 'add_folder'; name: string | null }
+  | { kind: 'remove_folder'; uid: number }
+  | { kind: 'send_osc'; address: string; args: unknown[] };
 
 export const EMPTY_PANEL: Panel = {
   outputs: [],

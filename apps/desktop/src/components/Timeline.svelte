@@ -19,6 +19,7 @@
   import { t } from '../lib/i18n/index.svelte';
   import { draw, DARK } from '../lib/render';
   import { show } from '../lib/store.svelte';
+  import { ui } from '../lib/ui.svelte';
   import {
     clipRect,
     cueRect,
@@ -52,7 +53,7 @@
   let { oncommand, dense = false, onselect, selectedCue = null }: Props = $props();
 
   /** Width of the lane-name gutter on the left, in CSS pixels. */
-  const GUTTER = 72;
+  const GUTTER = 84;
 
   let canvas = $state<HTMLCanvasElement | null>(null);
   let wrap = $state<HTMLDivElement | null>(null);
@@ -84,7 +85,8 @@
   let waveforms = $state(new Map<number, { min: number; max: number }[]>());
 
   const folder = $derived(show.snapshot.folder);
-  const baseLayout = $derived(layoutLanes(folder, dense ? 32 : 48));
+  const laneHeight = $derived(ui.laneHeight);
+  const baseLayout = $derived(layoutLanes(folder, dense ? 32 : laneHeight));
   const fps = $derived(fpsById(show.snapshot.fps));
 
   /**
@@ -119,7 +121,7 @@
     };
   });
 
-  const layout = $derived(layoutLanes(drawFolder, dense ? 32 : 48));
+  const layout = $derived(layoutLanes(drawFolder, dense ? 32 : laneHeight));
   const layoutHeight = $derived(baseLayout.height);
 
   /** Ask for the waveform of every clip that has no cached columns yet. */
@@ -436,6 +438,7 @@
       muted: cue.muted,
       address: cue.address,
       mode: cue.mode,
+      ...(cue.args && cue.args.length > 0 ? { args: cue.args } : {}),
       color: cue.color,
       note: cue.note,
       ...(cue.chase ? { chase: cue.chase } : {}),
@@ -552,11 +555,36 @@
 </script>
 
 <div class="timeline" bind:this={wrap}>
-  <div class="gutter" aria-hidden="true">
+  <div class="gutter">
     {#each baseLayout.rows as row (row.lane.id)}
-      <div class="lane" style="top: {row.y}px; height: {row.h}px">
+      <div
+        class="lane"
+        class:v={row.lane.kind === 'video'}
+        class:a={row.lane.kind === 'audio'}
+        class:r={row.lane.kind === 'rec'}
+        style="top: {row.y}px; height: {row.h}px"
+      >
+        <button
+          class="lock"
+          class:on={row.lane.locked}
+          onclick={() =>
+            oncommand?.({ kind: 'set_lane_lock', lane: row.lane.id, locked: !row.lane.locked })}
+          title={t('timeline.locked')}
+          aria-label="{t('timeline.locked')} {row.lane.name}"
+          aria-pressed={row.lane.locked}
+        >
+          {row.lane.locked ? '🔒' : '🔓'}
+        </button>
         <span class="lname">{row.lane.name}</span>
-        <span class="lkind" class:rec={row.lane.kind === 'rec'}>{row.lane.kind}</span>
+        <button
+          class="rm"
+          onclick={() => oncommand?.({ kind: 'remove_lane', lane: row.lane.id })}
+          title={t('timeline.removeLane')}
+          aria-label="{t('timeline.removeLane')} {row.lane.name}"
+          disabled={(folder?.lanes.length ?? 0) <= 1}
+        >
+          🗑
+        </button>
       </div>
     {/each}
   </div>
@@ -610,46 +638,73 @@
   canvas {
     display: block;
     touch-action: none;
-    margin-left: 72px;
+    margin-left: 84px;
   }
   .gutter {
     position: absolute;
     top: 0;
     left: 0;
-    width: 72px;
+    width: 84px;
     height: 100%;
-    pointer-events: none;
     border-right: 1px solid var(--line);
-    background: var(--panel);
+    background: #0c0f13;
+    z-index: 2;
   }
   .lane {
     position: absolute;
     left: 0;
     right: 0;
     display: flex;
-    flex-direction: column;
-    justify-content: center;
-    gap: 1px;
-    padding: 0 6px;
+    align-items: center;
+    gap: 4px;
+    padding: 0 5px 0 7px;
     box-sizing: border-box;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid #13181e;
     overflow: hidden;
   }
   .lname {
-    font-size: 11px;
+    font-size: 9.5px;
+    flex: 1 1 auto;
+    min-width: 0;
+    font-weight: 800;
+    letter-spacing: 0.03em;
     color: var(--text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .lkind {
-    font-size: 8px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--muted);
-  }
-  .lkind.rec {
+  .lane.v .lname {
     color: var(--danger);
+  }
+  .lane.a .lname {
+    color: var(--warn);
+  }
+  .lane.r .lname {
+    color: var(--ok);
+  }
+  .lock,
+  .rm {
+    flex: none;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #4c5765;
+    font-size: 9px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .lock.on {
+    color: var(--warn);
+  }
+  .rm {
+    margin-left: auto;
+  }
+  .rm:hover:not(:disabled) {
+    color: var(--danger);
+  }
+  .rm:disabled {
+    opacity: 0.3;
+    cursor: default;
   }
   .hint {
     position: absolute;

@@ -234,6 +234,146 @@ export interface Strings {
   'common.saved': string;
   'common.opened': string;
   'common.notInBrowser': string;
+  'common.turnOff': string;
+  'common.turnOn': string;
+  'common.add': string;
+  'common.remove': string;
+  'common.send': string;
+  'common.check': string;
+  'common.none': string;
+
+  // Menu bar
+  'menu.file': string;
+  'menu.edit': string;
+  'menu.view': string;
+  'menu.window': string;
+  'menu.help': string;
+  'menu.language': string;
+  'menu.newFile': string;
+  'menu.openFile': string;
+  'menu.save': string;
+  'menu.saveAs': string;
+  'menu.deleteFolder': string;
+  'menu.quit': string;
+  'menu.undo': string;
+  'menu.redo': string;
+  'menu.cutClip': string;
+  'menu.copyClip': string;
+  'menu.pasteAtPlayhead': string;
+  'menu.deleteClip': string;
+  'menu.theme': string;
+  'menu.ltcSettings': string;
+  'menu.fullscreen': string;
+  'menu.ltcWaveform': string;
+  'menu.oscMonitor': string;
+  'menu.oscAddresses': string;
+  'menu.webRemote': string;
+  'menu.backup': string;
+  'menu.minimise': string;
+  'menu.maximise': string;
+  'menu.centre': string;
+  'menu.tileScreen': string;
+  'menu.miniPanel': string;
+  'menu.projectCues': string;
+  'menu.shortcuts': string;
+  'menu.licences': string;
+  'menu.about': string;
+  'menu.languageVi': string;
+  'menu.languageEn': string;
+
+  // Transport strip
+  'strip.autoTriggerOn': string;
+  'strip.autoTriggerOff': string;
+  'strip.ltcOn': string;
+  'strip.ltcOff': string;
+  'strip.noSignal': string;
+  'strip.offset': string;
+  'strip.selectTool': string;
+  'strip.bladeTool': string;
+  'strip.small': string;
+  'strip.zoom': string;
+  'strip.laneHeight': string;
+  'strip.volume': string;
+  'strip.monitors': string;
+  'strip.miniPanel': string;
+  'strip.collapse': string;
+
+  // Sidebar
+  'side.songs': string;
+  'side.saveTab': string;
+  'side.openTab': string;
+  'side.addCue': string;
+  'side.addSong': string;
+  'side.folderSettings': string;
+  'side.delete': string;
+  'side.offset': string;
+  'side.cueCount': string;
+  'side.noAddress': string;
+  'side.folderCues': string;
+
+  // Timeline header and toolbar
+  'timeline.main': string;
+  'timeline.addVideo': string;
+  'timeline.addAudio': string;
+  'timeline.addRec': string;
+  'timeline.follow': string;
+  'timeline.select': string;
+  'timeline.snap': string;
+  'timeline.edit': string;
+  'timeline.copy': string;
+  'timeline.cut': string;
+  'timeline.paste': string;
+  'timeline.hide': string;
+  'timeline.delete': string;
+  'timeline.deselect': string;
+  'timeline.selected': string;
+  'timeline.stats': string;
+  'timeline.locked': string;
+  'timeline.removeLane': string;
+
+  // Inspector
+  'insp.playNow': string;
+  'insp.args': string;
+  'insp.hideClip': string;
+  'insp.mode.triggerShort': string;
+  'insp.mode.pianoShort': string;
+  'insp.mode.floatShort': string;
+
+  // Right panel tabs
+  'right.tabOsc': string;
+  'right.tabLan': string;
+  'right.tabRec': string;
+  'right.tabMidi': string;
+  'right.tabOther': string;
+  'right.verified': string;
+  'right.listenPort': string;
+  'right.enableOsc': string;
+  'right.hostIp': string;
+  'right.port': string;
+  'right.connected': string;
+  'right.findResolume': string;
+  'right.probe': string;
+  'right.probeHint': string;
+  'right.nothingSent': string;
+  'right.testSend': string;
+  'right.receivedToCue': string;
+  'right.dedupe': string;
+  'right.allToCue': string;
+  'right.recLane': string;
+  'right.recMode': string;
+  'right.recOverdub': string;
+  'right.recReplace': string;
+  'right.recWindow': string;
+  'right.startRec': string;
+  'right.stopRec': string;
+  'right.midiIn': string;
+  'right.midiOut': string;
+  'right.bindings': string;
+  'right.midiRefresh': string;
+  'right.midiLearnHint': string;
+  'right.autosaveLatest': string;
+  'right.assetsCount': string;
+  'right.oscAddresses': string;
 }
 
 const vi: Strings = {
@@ -278,10 +418,10 @@ const vi: Strings = {
   'transport.mini': 'Mini',
   'transport.miniTitle': 'Mở cửa sổ mini luôn nổi',
 
-  'clock.current': 'Hiện tại',
+  'clock.current': 'HIỆN TẠI',
   'clock.ltcIn': 'LTC vào',
-  'clock.next': 'Cue tiếp theo',
-  'clock.remaining': 'Còn lại',
+  'clock.next': 'NEXT',
+  'clock.remaining': 'CÒN LẠI',
   'clock.noLtc': '--:--:--:--',
 
   'side.cues': 'Cue',
@@ -449,6 +589,140 @@ const vi: Strings = {
   'common.saved': 'Đã lưu {path}',
   'common.opened': 'Đã mở {path}',
   'common.notInBrowser': 'Chạy trong app desktop để dùng tính năng này.',
+  'common.turnOff': 'Tắt',
+  'common.turnOn': 'Bật',
+  'common.add': 'Thêm',
+  'common.remove': 'Xoá',
+  'common.send': 'Gửi',
+  'common.check': 'Kiểm tra',
+  'common.none': 'không có',
+
+  'menu.file': 'File',
+  'menu.edit': 'Chỉnh sửa',
+  'menu.view': 'Xem',
+  'menu.window': 'Cửa sổ',
+  'menu.help': 'Trợ giúp',
+  'menu.language': 'Ngôn ngữ',
+  'menu.newFile': 'File mới',
+  'menu.openFile': 'Mở file...',
+  'menu.save': 'Lưu',
+  'menu.saveAs': 'Lưu thành...',
+  'menu.deleteFolder': 'Xóa thư mục...',
+  'menu.quit': 'Đóng ứng dụng',
+  'menu.undo': 'Hoàn tác',
+  'menu.redo': 'Làm lại',
+  'menu.cutClip': 'Cắt clip',
+  'menu.copyClip': 'Sao chép clip',
+  'menu.pasteAtPlayhead': 'Dán clip tại playhead',
+  'menu.deleteClip': 'Xóa clip',
+  'menu.theme': 'Màu giao diện...',
+  'menu.ltcSettings': 'Cài đặt LTC / SMPTE...',
+  'menu.fullscreen': 'Vào chế độ toàn màn hình',
+  'menu.ltcWaveform': 'Dạng sóng LTC',
+  'menu.oscMonitor': 'Giám sát OSC',
+  'menu.oscAddresses': 'Địa chỉ OSC',
+  'menu.webRemote': 'Bảng Web Remote',
+  'menu.backup': 'Backup (2–3 máy)...',
+  'menu.minimise': 'Thu nhỏ',
+  'menu.maximise': 'Phóng to / Tối đa hóa',
+  'menu.centre': 'Căn giữa',
+  'menu.tileScreen': 'Xếp toàn màn hình',
+  'menu.miniPanel': 'Bảng điều khiển nhỏ (luôn trên cùng)',
+  'menu.projectCues': 'Danh sách Cue chính',
+  'menu.shortcuts': 'Phím tắt...',
+  'menu.licences': 'Bản quyền...',
+  'menu.about': 'Giới thiệu HS Control',
+  'menu.languageVi': 'Tiếng Việt',
+  'menu.languageEn': 'English',
+
+  'strip.autoTriggerOn': 'AUTO TRIGGER BẬT',
+  'strip.autoTriggerOff': 'AUTO TRIGGER TẮT',
+  'strip.ltcOn': 'LTC BẬT',
+  'strip.ltcOff': 'LTC TẮT',
+  'strip.noSignal': 'KHÔNG TÍN HIỆU',
+  'strip.offset': 'OFFSET',
+  'strip.selectTool': 'Chọn',
+  'strip.bladeTool': 'Cắt clip',
+  'strip.small': 'SMALL',
+  'strip.zoom': 'Thu phóng',
+  'strip.laneHeight': 'Chiều cao lane',
+  'strip.volume': 'Âm lượng',
+  'strip.monitors': 'Màn hình phụ',
+  'strip.miniPanel': 'Bảng nhỏ',
+  'strip.collapse': 'Thu gọn thanh trên',
+
+  'side.songs': 'Bài',
+  'side.saveTab': 'Lưu',
+  'side.openTab': 'Mở',
+  'side.addCue': '+ Cue',
+  'side.addSong': '+ Bài',
+  'side.folderSettings': 'Thiết lập bài',
+  'side.delete': 'Xóa',
+  'side.offset': 'OFFSET',
+  'side.cueCount': '{n} cue',
+  'side.noAddress': 'chưa điền địa chỉ OSC',
+  'side.folderCues': 'Cue trong bài',
+
+  'timeline.main': 'CHÍNH',
+  'timeline.addVideo': '+ V',
+  'timeline.addAudio': '+ A',
+  'timeline.addRec': '+ R',
+  'timeline.follow': 'Follow',
+  'timeline.select': 'Chọn',
+  'timeline.snap': 'Bắt dính',
+  'timeline.edit': 'Sửa',
+  'timeline.copy': 'Sao chép',
+  'timeline.cut': 'Cắt',
+  'timeline.paste': 'Dán',
+  'timeline.hide': 'Ẩn',
+  'timeline.delete': 'Xóa',
+  'timeline.deselect': 'Bỏ chọn',
+  'timeline.selected': '{n} đã chọn',
+  'timeline.stats': '{cues} cue · {lanes} lane',
+  'timeline.locked': 'Khoá lane',
+  'timeline.removeLane': 'Xoá lane',
+
+  'insp.playNow': 'Phát ngay',
+  'insp.args': 'THAM SỐ',
+  'insp.hideClip': 'Ẩn clip',
+  'insp.mode.triggerShort': 'Trigger',
+  'insp.mode.pianoShort': 'Piano',
+  'insp.mode.floatShort': 'Float',
+
+  'right.tabOsc': 'OSC',
+  'right.tabLan': 'LAN',
+  'right.tabRec': 'GHI',
+  'right.tabMidi': 'MIDI',
+  'right.tabOther': 'KHÁC',
+  'right.verified': '{n} xác thực',
+  'right.listenPort': 'Cổng nghe',
+  'right.enableOsc': 'Bật OSC',
+  'right.hostIp': 'HOST / IP',
+  'right.port': 'PORT',
+  'right.connected': 'Kết nối',
+  'right.findResolume': 'Tìm resolume',
+  'right.probe': 'Kiểm tra',
+  'right.probeHint': 'Bấm “Kiểm tra” để xác thực Resolume.',
+  'right.nothingSent': 'Chưa gửi gói nào',
+  'right.testSend': 'GỬI THỬ',
+  'right.receivedToCue': 'OSC ĐÃ NHẬN — TẠO CUE',
+  'right.dedupe': 'Dọn trùng',
+  'right.allToCue': 'Tất cả → Cue',
+  'right.recLane': 'Ghi vào lane',
+  'right.recMode': 'Chế độ',
+  'right.recOverdub': 'Ghi thêm',
+  'right.recReplace': 'Ghi đè',
+  'right.recWindow': 'Cửa sổ OSC',
+  'right.startRec': 'Bắt đầu ghi',
+  'right.stopRec': 'Dừng ghi',
+  'right.midiIn': 'Cổng vào',
+  'right.midiOut': 'Cổng ra',
+  'right.bindings': '{n} binding',
+  'right.midiRefresh': 'Làm mới',
+  'right.midiLearnHint': 'Bấm Learn rồi chạm nút trên controller để gán cho cue đang chọn.',
+  'right.autosaveLatest': 'Bản gần nhất',
+  'right.assetsCount': '{n} file',
+  'right.oscAddresses': 'ĐỊA CHỈ OSC',
 };
 
 const en: Strings = {
@@ -493,10 +767,10 @@ const en: Strings = {
   'transport.mini': 'Mini',
   'transport.miniTitle': 'Open the always-on-top mini window',
 
-  'clock.current': 'Current',
+  'clock.current': 'CURRENT',
   'clock.ltcIn': 'LTC in',
-  'clock.next': 'Next cue',
-  'clock.remaining': 'Remaining',
+  'clock.next': 'NEXT',
+  'clock.remaining': 'REMAINING',
   'clock.noLtc': '--:--:--:--',
 
   'side.cues': 'Cues',
@@ -664,6 +938,140 @@ const en: Strings = {
   'common.saved': 'Saved {path}',
   'common.opened': 'Opened {path}',
   'common.notInBrowser': 'Run the desktop app to use this.',
+  'common.turnOff': 'Off',
+  'common.turnOn': 'On',
+  'common.add': 'Add',
+  'common.remove': 'Remove',
+  'common.send': 'Send',
+  'common.check': 'Check',
+  'common.none': 'none',
+
+  'menu.file': 'File',
+  'menu.edit': 'Edit',
+  'menu.view': 'View',
+  'menu.window': 'Window',
+  'menu.help': 'Help',
+  'menu.language': 'Language',
+  'menu.newFile': 'New file',
+  'menu.openFile': 'Open file…',
+  'menu.save': 'Save',
+  'menu.saveAs': 'Save as…',
+  'menu.deleteFolder': 'Delete folder…',
+  'menu.quit': 'Quit',
+  'menu.undo': 'Undo',
+  'menu.redo': 'Redo',
+  'menu.cutClip': 'Cut clip',
+  'menu.copyClip': 'Copy clip',
+  'menu.pasteAtPlayhead': 'Paste clip at playhead',
+  'menu.deleteClip': 'Delete clip',
+  'menu.theme': 'Theme…',
+  'menu.ltcSettings': 'LTC / SMPTE settings…',
+  'menu.fullscreen': 'Enter full screen',
+  'menu.ltcWaveform': 'LTC waveform',
+  'menu.oscMonitor': 'OSC monitor',
+  'menu.oscAddresses': 'OSC addresses',
+  'menu.webRemote': 'Web remote',
+  'menu.backup': 'Backup (2–3 machines)…',
+  'menu.minimise': 'Minimise',
+  'menu.maximise': 'Zoom / maximise',
+  'menu.centre': 'Centre',
+  'menu.tileScreen': 'Tile to screen',
+  'menu.miniPanel': 'Mini panel (always on top)',
+  'menu.projectCues': 'Main cue list',
+  'menu.shortcuts': 'Keyboard shortcuts…',
+  'menu.licences': 'Licences…',
+  'menu.about': 'About HS Control',
+  'menu.languageVi': 'Tiếng Việt',
+  'menu.languageEn': 'English',
+
+  'strip.autoTriggerOn': 'AUTO TRIGGER ON',
+  'strip.autoTriggerOff': 'AUTO TRIGGER OFF',
+  'strip.ltcOn': 'LTC ON',
+  'strip.ltcOff': 'LTC OFF',
+  'strip.noSignal': 'NO SIGNAL',
+  'strip.offset': 'OFFSET',
+  'strip.selectTool': 'Select',
+  'strip.bladeTool': 'Blade',
+  'strip.small': 'SMALL',
+  'strip.zoom': 'Zoom',
+  'strip.laneHeight': 'Lane height',
+  'strip.volume': 'Volume',
+  'strip.monitors': 'Monitors',
+  'strip.miniPanel': 'Mini panel',
+  'strip.collapse': 'Collapse the strip',
+
+  'side.songs': 'Songs',
+  'side.saveTab': 'Save',
+  'side.openTab': 'Open',
+  'side.addCue': '+ Cue',
+  'side.addSong': '+ Song',
+  'side.folderSettings': 'Song settings',
+  'side.delete': 'Delete',
+  'side.offset': 'OFFSET',
+  'side.cueCount': '{n} cues',
+  'side.noAddress': 'no OSC address yet',
+  'side.folderCues': 'Cues in this song',
+
+  'timeline.main': 'MAIN',
+  'timeline.addVideo': '+ V',
+  'timeline.addAudio': '+ A',
+  'timeline.addRec': '+ R',
+  'timeline.follow': 'Follow',
+  'timeline.select': 'Select',
+  'timeline.snap': 'Snap',
+  'timeline.edit': 'Edit',
+  'timeline.copy': 'Copy',
+  'timeline.cut': 'Cut',
+  'timeline.paste': 'Paste',
+  'timeline.hide': 'Hide',
+  'timeline.delete': 'Delete',
+  'timeline.deselect': 'Deselect',
+  'timeline.selected': '{n} selected',
+  'timeline.stats': '{cues} cues · {lanes} lanes',
+  'timeline.locked': 'Lock lane',
+  'timeline.removeLane': 'Remove lane',
+
+  'insp.playNow': 'Play now',
+  'insp.args': 'ARGS',
+  'insp.hideClip': 'Hide clip',
+  'insp.mode.triggerShort': 'Trigger',
+  'insp.mode.pianoShort': 'Piano',
+  'insp.mode.floatShort': 'Float',
+
+  'right.tabOsc': 'OSC',
+  'right.tabLan': 'LAN',
+  'right.tabRec': 'REC',
+  'right.tabMidi': 'MIDI',
+  'right.tabOther': 'OTHER',
+  'right.verified': '{n} verified',
+  'right.listenPort': 'Listen port',
+  'right.enableOsc': 'Enable OSC',
+  'right.hostIp': 'HOST / IP',
+  'right.port': 'PORT',
+  'right.connected': 'Connected',
+  'right.findResolume': 'Find Resolume',
+  'right.probe': 'Check',
+  'right.probeHint': 'Press “Check” to verify Resolume.',
+  'right.nothingSent': 'Nothing sent yet',
+  'right.testSend': 'TEST SEND',
+  'right.receivedToCue': 'RECEIVED OSC — MAKE CUES',
+  'right.dedupe': 'Remove duplicates',
+  'right.allToCue': 'All → Cues',
+  'right.recLane': 'Record into lane',
+  'right.recMode': 'Mode',
+  'right.recOverdub': 'Overdub',
+  'right.recReplace': 'Replace',
+  'right.recWindow': 'OSC window',
+  'right.startRec': 'Start recording',
+  'right.stopRec': 'Stop recording',
+  'right.midiIn': 'Input',
+  'right.midiOut': 'Output',
+  'right.bindings': '{n} bindings',
+  'right.midiRefresh': 'Refresh',
+  'right.midiLearnHint': 'Press Learn, then touch a controller control to bind it to the selected cue.',
+  'right.autosaveLatest': 'Latest',
+  'right.assetsCount': '{n} files',
+  'right.oscAddresses': 'OSC ADDRESSES',
 };
 
 export const LOCALES: Record<Locale, Strings> = { vi, en };

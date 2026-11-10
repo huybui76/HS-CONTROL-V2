@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import App from './App.svelte';
 
@@ -12,33 +12,38 @@ describe('App', () => {
 
   it('shows the Vietnamese labels by default', () => {
     render(App);
-    expect(screen.getByText('Hiện tại')).toBeTruthy();
-    expect(screen.getByText('Cue tiếp theo')).toBeTruthy();
+    expect(screen.getByText('HIỆN TẠI')).toBeTruthy();
+    expect(screen.getByText('NEXT')).toBeTruthy();
+    expect(screen.getByText('CÒN LẠI')).toBeTruthy();
   });
 
   it('offers every transport control with an accessible name', () => {
     render(App);
-    for (const name of [
-      'Về đầu (Enter)',
-      'Phát (Space)',
-      'Dừng và về đầu',
-      'Tới cue kế (T)',
-    ]) {
+    for (const name of ['Về đầu (Enter)', 'Phát (Space)', 'Dừng và về đầu', 'Hoàn tác']) {
       expect(screen.getByLabelText(name)).toBeTruthy();
     }
   });
 
   it('does not crash without a core and shows the empty project state', () => {
     render(App);
-    expect(screen.getByText('Chưa đặt tên')).toBeTruthy();
+    expect(screen.getByPlaceholderText('Chưa đặt tên')).toBeTruthy();
     expect(screen.getByText('Chưa có folder nào.')).toBeTruthy();
   });
 
-  it('the language switch changes the labels', async () => {
+  it('the language menu changes the labels', async () => {
     render(App);
-    const select = screen.getByLabelText('Ngôn ngữ') as HTMLSelectElement;
-    select.value = 'en';
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(await screen.findByText('Current')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Ngôn ngữ' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: /English/ }));
+    expect(await screen.findByText('CURRENT')).toBeTruthy();
+  });
+
+  it('the right panel switches tabs', async () => {
+    render(App);
+    const osc = screen.getByRole('tab', { name: /OSC/ });
+    const other = screen.getByRole('tab', { name: /OTHER|KHÁC/ });
+    expect(osc.getAttribute('aria-selected')).toBe('true');
+    await fireEvent.click(other);
+    expect(other.getAttribute('aria-selected')).toBe('true');
+    expect(osc.getAttribute('aria-selected')).toBe('false');
   });
 });

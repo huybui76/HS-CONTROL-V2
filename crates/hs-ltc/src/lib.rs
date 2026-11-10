@@ -1,14 +1,28 @@
-//! `hs-ltc`: scaffold only, implemented in a later phase.
+//! SMPTE linear timecode for HS Control.
+//!
+//! * [`frame`]: the 80-bit word, verified field by field against the reference
+//!   implementation.
+//! * [`biphase`]: turning bits into audio and audio back into bits.
+//! * [`decoder`]: a streaming decoder that never reports a frame it is not sure of.
+//! * [`clock`]: jam-sync, freewheel and "no signal", as the show needs.
+//! * [`input`]: a cpal input stream feeding the decoder.
 
-/// Crate name, used by smoke tests and diagnostics.
-pub const CRATE_NAME: &str = "hs-ltc";
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod biphase;
+pub mod clock;
+pub mod decoder;
+pub mod error;
+pub mod frame;
+pub mod input;
 
-    #[test]
-    fn smoke() {
-        assert_eq!(CRATE_NAME, "hs-ltc");
-    }
-}
+pub use biphase::{
+    bits_from_transitions, encode_frame, transitions, BitOptions, Edge, EncodeOptions,
+};
+pub use clock::{ClockConfig, LtcClock, LtcState};
+pub use decoder::{Decoded, Decoder};
+pub use error::LtcError;
+pub use frame::{Frame, FRAME_BITS, SYNC_WORD};
+pub use input::{InputConfig, InputEvent, LtcInput};

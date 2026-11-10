@@ -10,3 +10,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+hs-clock = { path = "../hs-clock" }
+hs-timecode = { path = "../hs-timecode" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+socket2 = { version = "=0.6.5", features = ["all"] }
+
+[dev-dependencies]
+proptest.workspace = true

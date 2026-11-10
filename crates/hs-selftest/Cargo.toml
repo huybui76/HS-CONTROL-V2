@@ -10,3 +10,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+hs-audio = { path = "../hs-audio" }
+hs-ltc = { path = "../hs-ltc" }
+hs-midi = { path = "../hs-midi" }
+hs-timecode = { path = "../hs-timecode" }
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true

@@ -5,8 +5,21 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+description = "MIDI for HS Control: parsing, ports, learn, and recording cues from a controller."
 
 [lints]
 workspace = true
 
 [dependencies]
+hs-model = { path = "../hs-model" }
+hs-osc = { path = "../hs-osc" }
+hs-timecode = { path = "../hs-timecode" }
+midir = "=0.11.1"
+crossbeam-channel.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+resolume-sim = { path = "../../tools/resolume-sim" }
+hs-clock = { path = "../hs-clock" }

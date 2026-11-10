@@ -27,5 +27,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Medi
 
 [dev-dependencies]
 resolume-sim = { path = "../../tools/resolume-sim" }
+hs-audio = { path = "../hs-audio" }
+hs-bench = { path = "../../tools/hs-bench" }
 serde_json.workspace = true
 hs-timecode = { path = "../hs-timecode" }

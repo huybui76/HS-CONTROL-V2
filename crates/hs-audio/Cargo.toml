@@ -5,8 +5,19 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+description = "Audio for HS Control: decode, resample, mix and play, with sample-accurate seek."
 
 [lints]
 workspace = true
 
 [dependencies]
+hs-model = { path = "../hs-model" }
+hs-timecode = { path = "../hs-timecode" }
+symphonia = { version = "=0.6.1", default-features = false, features = ["all"] }
+cpal = "=0.18.2"
+crossbeam-channel.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+hs-osc = { path = "../hs-osc" }

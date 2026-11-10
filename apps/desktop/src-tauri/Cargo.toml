@@ -23,7 +23,21 @@ tauri-build = { version = "=2.7.4", features = [] }
 
 [dependencies]
 tauri = { version = "=2.12.5", features = [] }
+hs-audio = { path = "../../../crates/hs-audio" }
+hs-clock = { path = "../../../crates/hs-clock" }
+hs-ltc = { path = "../../../crates/hs-ltc" }
+hs-midi = { path = "../../../crates/hs-midi" }
+hs-model = { path = "../../../crates/hs-model" }
+hs-osc = { path = "../../../crates/hs-osc" }
+hs-project = { path = "../../../crates/hs-project" }
+hs-lan = { path = "../../../crates/hs-lan" }
+hs-remote = { path = "../../../crates/hs-remote" }
+hs-timecode = { path = "../../../crates/hs-timecode" }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+tauri-plugin-dialog = "2"
+
+[dev-dependencies]
+tempfile = "=3.27.0"

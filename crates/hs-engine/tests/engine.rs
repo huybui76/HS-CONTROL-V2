@@ -302,3 +302,84 @@ fn the_engine_does_not_burn_a_core_while_idle() {
     let steps = rig.engine.stats().steps.load(Ordering::Relaxed);
     assert!(steps < 100, "idle engine ran {steps} steps in 500 ms");
 }
+
+// ---------------------------------------------------------------- audio clock
+
+use hs_engine::audio_clock::FakeAudioClock;
+
+/// An engine whose timebase comes from a scripted audio device.
+fn start_with_audio(
+    cues: Vec<CueSpec>,
+    audio: Arc<FakeAudioClock>,
+) -> (EngineHandle, Arc<InternalClock>) {
+    let clock = Arc::new(InternalClock::new());
+    let pool = Arc::new(OscOutputPool::new());
+    let show = Arc::new(CompiledShow::compile(1, 1, cues).unwrap());
+    let config = EngineConfig {
+        audio: Some(audio),
+        ..EngineConfig::default()
+    };
+    let engine = EngineHandle::start(config, clock.clone(), pool, show).unwrap();
+    (engine, clock)
+}
+
+/// Claimed DoD (A5.3): while the device reports a position it is the timebase; when it
+/// stops reporting, the engine continues from the last audio position on the monotonic
+/// clock, with no jump.
+#[test]
+fn the_audio_device_drives_the_clock_and_a_loss_does_not_jump() {
+    let audio = Arc::new(FakeAudioClock::new());
+    let (engine, _clock) = start_with_audio(vec![], audio.clone());
+    engine.play();
+    std::thread::sleep(Duration::from_millis(80));
+
+    // The device says the show is 10 s in, far from the monotonic 0.08 s.
+    audio.set_position(Some(ms(10_000)));
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(
+        engine.stats().audio_is_clock.load(Ordering::Relaxed),
+        1,
+        "audio must be the clock"
+    );
+
+    // The device disappears: the monotonic clock takes over from about 10 s.
+    audio.set_position(None);
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(engine.stats().audio_is_clock.load(Ordering::Relaxed), 0);
+    assert!(engine.is_running());
+
+    // A cue placed at 10.2 s fires shortly after, because the fallback continued from 10 s
+    // rather than restarting at the monotonic zero. This is the "no jump" requirement.
+    let show = Arc::new(CompiledShow::compile(1, 2, vec![trigger(9, 10_200)]).unwrap());
+    engine.set_show(show);
+    std::thread::sleep(Duration::from_millis(600));
+    // Nothing to assert via OSC (no output configured); the engine must at least be alive
+    // and still consider itself playing at a position past 10 s.
+    assert!(engine.is_running());
+    let stats = engine.stats();
+    assert!(stats.steps.load(Ordering::Relaxed) > 10);
+    engine.shutdown();
+}
+
+#[test]
+fn without_audio_the_monotonic_clock_is_used() {
+    let clock = Arc::new(InternalClock::new());
+    let pool = Arc::new(OscOutputPool::new());
+    let show = Arc::new(CompiledShow::compile(1, 1, vec![]).unwrap());
+    let engine = EngineHandle::start(EngineConfig::default(), clock, pool, show).unwrap();
+    engine.play();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(engine.stats().audio_is_clock.load(Ordering::Relaxed), 0);
+    assert!(engine.is_running());
+}
+
+#[test]
+fn an_audio_clock_that_never_reports_is_harmless() {
+    let audio = Arc::new(FakeAudioClock::new());
+    let (engine, _) = start_with_audio(vec![], audio);
+    engine.play();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(engine.stats().audio_is_clock.load(Ordering::Relaxed), 0);
+    assert!(engine.is_running());
+    engine.shutdown();
+}

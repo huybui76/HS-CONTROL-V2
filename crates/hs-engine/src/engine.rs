@@ -47,6 +47,8 @@ pub struct EngineConfig {
     /// Receives one entry per packet sent, never blocking the engine (a full channel loses
     /// entries). `None` in production.
     pub send_probe: Option<Sender<SendProbe>>,
+    /// Show time from the audio device while music plays. `None` follows the monotonic clock.
+    pub audio: Option<Arc<dyn crate::audio_clock::AudioClock>>,
 }
 
 impl Default for EngineConfig {
@@ -58,6 +60,7 @@ impl Default for EngineConfig {
             idle_poll: Duration::from_millis(20),
             boost_priority: true,
             send_probe: None,
+            audio: None,
         }
     }
 }
@@ -91,6 +94,8 @@ pub struct EngineStats {
     /// Greatest distance between a packet's due time and the moment it was sent.
     pub max_send_late_ns: AtomicU64,
     pub commands: AtomicU64,
+    /// 1 while the audio device is the timebase.
+    pub audio_is_clock: AtomicU64,
 }
 
 enum Cmd {
@@ -153,6 +158,9 @@ impl EngineHandle {
             events: event_tx,
             last_step: None,
             probe: config.send_probe.clone(),
+            audio: config.audio.clone(),
+            last_audio: None,
+            audio_master: false,
         };
         let boost = config.boost_priority;
         let handle = thread::Builder::new()
@@ -281,6 +289,10 @@ struct Core {
     events: Sender<TransportEvent>,
     last_step: Option<MonoTime>,
     probe: Option<Sender<SendProbe>>,
+    audio: Option<Arc<dyn crate::audio_clock::AudioClock>>,
+    /// Last position taken from the audio device, and whether the device was the clock.
+    last_audio: Option<ShowTime>,
+    audio_master: bool,
 }
 
 fn nanos(d: Duration) -> i64 {
@@ -331,8 +343,43 @@ impl Core {
         }
         self.stats.steps.fetch_add(1, Ordering::Relaxed);
 
+        let monotonic = self.transport.position(now);
+        // While the device is playing it owns the timebase, so music and cues cannot drift
+        // apart. When it is silent or gone, the monotonic clock continues from the last
+        // position with no jump at all.
+        let (position, _latency) = match (playing, self.audio.as_ref()) {
+            (true, Some(audio)) => match audio.position(now) {
+                Some(from_audio) => {
+                    self.audio_master = true;
+                    self.last_audio = Some(from_audio);
+                    (from_audio, audio.latency())
+                }
+                None => {
+                    if self.audio_master {
+                        tracing::warn!(
+                            device = %audio.name(),
+                            "audio is no longer the clock; continuing on the monotonic clock"
+                        );
+                    }
+                    self.audio_master = false;
+                    (
+                        monotonic.max(self.last_audio.unwrap_or(monotonic)),
+                        ShowTime::ZERO,
+                    )
+                }
+            },
+            _ => {
+                self.audio_master = false;
+                (monotonic, ShowTime::ZERO)
+            }
+        };
+
+        self.stats
+            .audio_is_clock
+            .store(u64::from(self.audio_master), Ordering::Relaxed);
+
         let input = TickInput {
-            position: self.transport.position(now),
+            position,
             playing,
             seq: self.transport.seq(),
             cause: self.cause,

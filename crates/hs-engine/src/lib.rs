@@ -9,8 +9,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod audio_clock;
 mod engine;
 pub mod timing;
 
+pub use audio_clock::{AudioClock, NoAudio};
 pub use engine::{EngineConfig, EngineError, EngineHandle, EngineStats, SendProbe};
 pub use timing::PriorityOutcome;

@@ -280,3 +280,199 @@ mod tests {
         );
     }
 }
+
+/// One soak round: what the machine looked like before and after a run.
+#[allow(clippy::struct_field_names)]
+#[derive(Debug, Clone, Serialize)]
+pub struct SoakSample {
+    pub round: u32,
+    /// Seconds since the soak began.
+    pub at_s: f64,
+    /// Resident set size, in kilobytes, as the OS reports it. -1 when unavailable.
+    pub rss_kb: i64,
+    /// CPU time used by this process so far, in tenths of a second.
+    pub cpu_s: f64,
+    /// The worst arrival error of this round, in microseconds.
+    pub max_us: f64,
+    /// How many cues the engine refused to release because they were late.
+    pub late_drops: u64,
+}
+
+/// A soak: the same show, over and over, with the machine's own vital signs recorded.
+///
+/// The DoD is an eight-hour run. It is marked `#[ignore]` in the tests because eight hours is
+/// not a unit test; this function is what that test calls, and what an operator can call for
+/// twenty minutes if they want a sample before a show.
+#[derive(Debug)]
+pub struct Soak {
+    started: std::time::Instant,
+    pub samples: Vec<SoakSample>,
+}
+
+impl Soak {
+    pub fn new() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            samples: Vec::new(),
+        }
+    }
+
+    /// Run one round and record what it cost.
+    pub fn round(&mut self, config: &BenchConfig) -> anyhow::Result<&SoakSample> {
+        let report = run(config)?;
+        let elapsed = self.started.elapsed().as_secs_f64();
+        let sample = SoakSample {
+            round: self.samples.len() as u32 + 1,
+            at_s: elapsed,
+            rss_kb: rss_kb(),
+            cpu_s: cpu_seconds(),
+            max_us: report.arrival.max_us,
+            late_drops: report.sched_late_drops,
+        };
+        self.samples.push(sample);
+        Ok(self.samples.last().expect("just pushed"))
+    }
+
+    /// How much the resident set grew from the first sample, as a fraction. `None` when the OS
+    /// does not report it.
+    /// Memory growth from the warm-up to the end.
+    ///
+    /// The baseline is the *largest* reading of the first third of the rounds: the allocator
+    /// grows into its working set over the first few rounds, and measuring from the very first
+    /// sample would count that as a leak. After the warm-up the number should be flat, and any
+    /// growth after it is the only kind worth reporting.
+    pub fn memory_growth(&self) -> Option<f64> {
+        let (baseline, last) = self.memory_extremes()?;
+        Some((last - baseline) as f64 / baseline as f64)
+    }
+
+    /// The growth in kilobytes, which is what a 5% threshold means on a small process.
+    pub fn memory_growth_kb(&self) -> Option<i64> {
+        let (baseline, last) = self.memory_extremes()?;
+        Some(last - baseline)
+    }
+
+    /// Growth after the warm-up has finished, which is the number a long soak reports.
+    ///
+    /// The baseline is the largest reading of the middle third: by then the allocator has taken
+    /// what it needs, and anything after it is a leak rather than the process settling.
+    pub fn steady_growth_kb(&self) -> Option<i64> {
+        if self.samples.len() < 6 {
+            return None;
+        }
+        let third = self.samples.len() / 3;
+        let baseline = self
+            .samples
+            .iter()
+            .skip(third)
+            .take(third)
+            .map(|s| s.rss_kb)
+            .filter(|kb| *kb > 0)
+            .max()?;
+        let last = self.samples.last()?.rss_kb;
+        (last > 0).then_some(last - baseline)
+    }
+
+    fn memory_extremes(&self) -> Option<(i64, i64)> {
+        if self.samples.len() < 3 {
+            return None;
+        }
+        let warmup = (self.samples.len() / 3).max(1);
+        let baseline = self
+            .samples
+            .iter()
+            .take(warmup)
+            .map(|s| s.rss_kb)
+            .filter(|kb| *kb > 0)
+            .max()?;
+        let last = self.samples.last()?.rss_kb;
+        if last <= 0 {
+            return None;
+        }
+        Some((baseline, last))
+    }
+
+    /// The worst arrival error of the whole soak.
+    pub fn worst_us(&self) -> f64 {
+        self.samples.iter().map(|s| s.max_us).fold(0.0, f64::max)
+    }
+
+    pub fn late_drops(&self) -> u64 {
+        self.samples.iter().map(|s| s.late_drops).sum()
+    }
+}
+
+impl Default for Soak {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Resident set size in kilobytes, or -1.
+#[cfg(target_os = "macos")]
+fn rss_kb() -> i64 {
+    // `ps` is the portable way to read it without linking a platform crate for one number.
+    std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p"])
+        .arg(std::process::id().to_string())
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(-1)
+}
+
+#[cfg(target_os = "linux")]
+fn rss_kb() -> i64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find(|line| line.starts_with("VmRSS:"))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|value| value.parse().ok())
+        })
+        .unwrap_or(-1)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn rss_kb() -> i64 {
+    -1
+}
+
+/// CPU time used by this process, in seconds.
+fn cpu_seconds() -> f64 {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        std::process::Command::new("ps")
+            .args(["-o", "time=", "-p"])
+            .arg(std::process::id().to_string())
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .and_then(|text| parse_ps_time(text.trim()))
+            .unwrap_or(0.0)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        0.0
+    }
+}
+
+/// `ps` prints CPU time as `MM:SS`, `HH:MM:SS` or `D-HH:MM:SS`.
+fn parse_ps_time(text: &str) -> Option<f64> {
+    let (days, rest) = match text.split_once('-') {
+        Some((days, rest)) => (days.parse::<f64>().ok()?, rest),
+        None => (0.0, text),
+    };
+    let parts: Vec<f64> = rest
+        .split(':')
+        .map(|part| part.parse::<f64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let seconds = match parts.as_slice() {
+        [minutes, seconds] => minutes * 60.0 + seconds,
+        [hours, minutes, seconds] => hours * 3600.0 + minutes * 60.0 + seconds,
+        _ => return None,
+    };
+    Some(days * 86_400.0 + seconds)
+}

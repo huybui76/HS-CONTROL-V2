@@ -19,11 +19,13 @@ mod state;
 mod view;
 mod webremote;
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::media::Prepared;
 use crate::state::{AppState, Command, CommandResult};
 use crate::view::{Delta, PeaksPayload};
 
@@ -58,13 +60,36 @@ fn snapshot(state: State<'_, Arc<Shared>>) -> Delta {
 
 /// Apply a command from the UI. The result carries the reason when a command is refused, so
 /// the UI can show it instead of silently disagreeing with the core.
+///
+/// This is `async` on purpose. A synchronous Tauri command runs on the main thread, which on
+/// macOS is the one that pumps the window: decoding a song there froze the whole app for as
+/// long as the decode took, and the window stopped repainting and stopped answering. The
+/// heavy half of an import — reading and decoding the file, computing its peaks — therefore
+/// runs on the blocking pool, and the state is only locked once the result is ready.
+///
+/// The `Result` return type is what Tauri requires of an async command that takes a
+/// reference argument. A refusal is still a *successful* invocation carrying `ok: false`,
+/// because the bridge reports that to the operator as an ordinary answer; the error arm is
+/// only for something that broke the command itself.
 #[tauri::command]
-fn command(app: AppHandle, state: State<'_, Arc<Shared>>, command: Command) -> CommandResult {
+async fn command(
+    app: AppHandle,
+    state: State<'_, Arc<Shared>>,
+    command: Command,
+) -> Result<CommandResult, String> {
     let shared = Arc::clone(&state);
+    let prepared = match &command {
+        Command::ImportAudio { path } => Some(prepare_import(path).await),
+        _ => None,
+    };
     let mut guard = state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let result = guard.apply(command);
+    let result = match prepared {
+        Some(Ok(prepared)) => guard.import_prepared(prepared),
+        Some(Err(why)) => CommandResult::failed(why),
+        None => guard.apply(command),
+    };
     guard.sync_remote(Arc::clone(&shared));
     guard.sync_lan(Arc::clone(&shared));
     // Push at once so the UI does not wait for the next tick.
@@ -74,7 +99,18 @@ fn command(app: AppHandle, state: State<'_, Arc<Shared>>, command: Command) -> C
     if let Some(delta) = delta {
         let _ = app.emit("snapshot", delta);
     }
-    result
+    Ok(result)
+}
+
+/// Read and decode an audio file on the blocking pool.
+///
+/// Split out so the command above can await it without holding the state lock: a second
+/// import, a tick, or a command from the tablet must not wait for this file's decode.
+async fn prepare_import(path: &str) -> Result<Prepared, String> {
+    let path = path.to_owned();
+    tauri::async_runtime::spawn_blocking(move || media::prepare_file(Path::new(&path)))
+        .await
+        .map_err(|e| format!("the import task failed: {e}"))?
 }
 
 /// Waveform peaks for one asset. Called when a clip first becomes visible; the answer is

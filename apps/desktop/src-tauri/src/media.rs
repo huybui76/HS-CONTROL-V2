@@ -50,6 +50,31 @@ pub struct Media {
     durations: BTreeMap<AssetId, i64>,
 }
 
+/// A file that has been decoded and has its peaks, but is not yet in the project.
+///
+/// Decoding a song is seconds of work, so it happens off the UI thread. This is the value
+/// that work produces: everything [`Media::insert_prepared`] needs, and no borrow of the
+/// `Media` itself, so it can be built on a worker thread and handed back.
+#[derive(Debug)]
+pub struct Prepared {
+    pub asset: Asset,
+    peaks: PeaksView,
+    duration: i64,
+    bytes: Vec<u8>,
+}
+
+/// The supported extension of `name`, or why there is not one.
+fn extension_of(name: &str) -> Result<String, String> {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .ok_or_else(|| format!("{name} has no file extension"))?;
+    if !hs_model::AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(format!("{name} is not a supported audio file"));
+    }
+    Ok(ext)
+}
+
 impl Media {
     pub fn new() -> Self {
         Self::default()
@@ -67,6 +92,55 @@ impl Media {
         self.durations.get(id).copied()
     }
 
+    /// Decode `bytes` and build its peaks, without registering anything.
+    ///
+    /// This is the expensive half of an import and the only part that may run on a worker
+    /// thread, because it borrows nothing but its own arguments.
+    pub fn prepare(name: &str, bytes: Vec<u8>) -> Result<Prepared, String> {
+        let ext = extension_of(name)?;
+        let id = hash_bytes(&bytes);
+        let audio = decode(&bytes, Source::new(name, &ext), Some(RATE))
+            .map_err(|e| format!("{name}: {e}"))?;
+        let peaks = peaks_view(&audio);
+        let asset = Asset {
+            id,
+            name: name.to_owned(),
+            ext,
+            bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        };
+        Ok(Prepared {
+            asset,
+            peaks,
+            duration: audio.duration_nanos(),
+            bytes,
+        })
+    }
+
+    /// Register a prepared file, returning the asset record for the project.
+    ///
+    /// Identical content imported twice keeps one set of bytes and peaks; only the record
+    /// the project gets is new.
+    pub fn insert_prepared(&mut self, prepared: Prepared) -> Asset {
+        let Prepared {
+            asset,
+            peaks,
+            duration,
+            bytes,
+        } = prepared;
+        if let Some(known) = self.peaks.get(&asset.id) {
+            return Asset {
+                id: asset.id,
+                name: asset.name,
+                ext: asset.ext,
+                bytes: known.frames * 4,
+            };
+        }
+        self.durations.insert(asset.id.clone(), duration);
+        self.peaks.insert(asset.id.clone(), peaks);
+        self.insert_bytes(asset.id.clone(), bytes);
+        asset
+    }
+
     /// The cached waveform, if this asset has been imported. Only used by the tests, which
     /// check what `import` produced without going through a command.
     #[cfg(test)]
@@ -77,16 +151,10 @@ impl Media {
     /// Decode `bytes`, compute peaks and register the asset. Returns the `Asset` record for
     /// the project, or why the file was refused.
     pub fn import(&mut self, name: &str, bytes: Vec<u8>) -> Result<Asset, String> {
-        let ext = name
-            .rsplit_once('.')
-            .map(|(_, ext)| ext.to_ascii_lowercase())
-            .ok_or_else(|| format!("{name} has no file extension"))?;
-        if !hs_model::AUDIO_EXTENSIONS.contains(&ext.as_str()) {
-            return Err(format!("{name} is not a supported audio file"));
-        }
         let id = hash_bytes(&bytes);
         if let Some(view) = self.peaks.get(&id) {
             // Same content imported twice: reuse the decode, only the name is new.
+            let ext = extension_of(name)?;
             return Ok(Asset {
                 id,
                 name: name.to_owned(),
@@ -94,19 +162,8 @@ impl Media {
                 bytes: view.frames * 4,
             });
         }
-        let audio = decode(&bytes, Source::new(name, &ext), Some(RATE))
-            .map_err(|e| format!("{name}: {e}"))?;
-        let view = peaks_view(&audio);
-        let asset = Asset {
-            id: id.clone(),
-            name: name.to_owned(),
-            ext,
-            bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-        };
-        self.durations.insert(id.clone(), audio.duration_nanos());
-        self.peaks.insert(id.clone(), view);
-        self.insert_bytes(id, bytes);
-        Ok(asset)
+        let prepared = Self::prepare(name, bytes)?;
+        Ok(self.insert_prepared(prepared))
     }
 
     /// Peaks for an asset, computing them if the bytes are here but the cache is not.
@@ -121,6 +178,19 @@ impl Media {
         self.peaks.insert(id.clone(), view.clone());
         Some(view)
     }
+}
+
+/// Read an audio file from disk and prepare it for import.
+///
+/// Everything here is off the state lock: the file is read, decoded and turned into peaks on
+/// whichever thread calls this, which is the blocking pool when the app imports a song.
+pub fn prepare_file(path: &std::path::Path) -> Result<Prepared, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "audio".into());
+    Media::prepare(&name, bytes)
 }
 
 fn peaks_view(audio: &DecodedAudio) -> PeaksView {

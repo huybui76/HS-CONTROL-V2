@@ -22,7 +22,7 @@ use hs_clock::{
 };
 use hs_midi::{LearnOutcome, LearnTarget};
 use hs_model::{
-    Asset, AssetId, AudioClip, ClipId, Cue, CueId, CueMode, CueTarget, FolderUid, Interp, Keyframe,
+    AssetId, AudioClip, ClipId, Cue, CueId, CueMode, CueTarget, FolderUid, Interp, Keyframe,
     LaneId, LaneKind, MidiBinding, MidiKind, Project,
 };
 use hs_osc::{Arg, Message as OscMessage, OscOutputPool, OutputConfig, Target};
@@ -1513,50 +1513,47 @@ impl AppState {
     }
 
     fn open(&mut self, path: &Path) -> CommandResult {
-        match bundle::open(path) {
-            Ok(loaded) => {
-                let Some(project) = loaded.project else {
-                    return CommandResult::failed("the file has no project");
-                };
-                let mut media = Media::new();
-                for asset in &project.assets {
-                    let Some(bytes) = loaded.assets.get(&asset.id) else {
-                        continue;
-                    };
-                    if media.import(&asset.name, bytes.clone()).is_ok() {
-                        continue;
-                    }
-                    // A file we cannot decode is still stored: the project keeps its audio
-                    // and the operator can fix the codec elsewhere.
-                    media.insert_bytes(asset.id.clone(), bytes.clone());
-                }
-                let folder = project.folders.first().map(|f| f.uid);
-                let fps = project.fps;
-                let ltc = project.ltc.clone();
-                self.doc = Document::new(project);
-                self.doc.mark_saved();
-                self.media = media;
-                self.folder = folder;
-                self.path = Some(path.to_path_buf());
-                self.demo = false;
-                self.transport = Transport::new();
-                if let Some(folder) = folder {
-                    if let Some(meta) = self.doc.project().folder(folder) {
-                        self.transport.apply(
-                            self.now(),
-                            TransportCommand::Jump {
-                                folder: FolderId::new(meta.id.clone()),
-                                position: ShowTime::ZERO,
-                            },
-                        );
-                    }
-                }
-                self.project_changed();
-                self.ltc.start(ltc, fps);
-                CommandResult::with_path(path.display().to_string())
-            }
-            Err(e) => CommandResult::failed(e.to_string()),
+        match read_show(path) {
+            Ok(opened) => self.install_show(opened),
+            Err(e) => CommandResult::failed(e),
         }
+    }
+
+    /// Install a show that was read and decoded off the UI thread.
+    ///
+    /// Everything expensive — unzipping, hashing, decoding every song, computing peaks —
+    /// already happened in [`read_show`]. This only swaps the document and rebuilds the
+    /// views, so the window keeps painting while a big show loads.
+    pub fn install_show(&mut self, opened: Opened) -> CommandResult {
+        let Opened {
+            project,
+            media,
+            path,
+        } = opened;
+        let folder = project.folders.first().map(|f| f.uid);
+        let fps = project.fps;
+        let ltc = project.ltc.clone();
+        self.doc = Document::new(project);
+        self.doc.mark_saved();
+        self.media = media;
+        self.folder = folder;
+        self.path = Some(path.clone());
+        self.demo = false;
+        self.transport = Transport::new();
+        if let Some(folder) = folder {
+            if let Some(meta) = self.doc.project().folder(folder) {
+                self.transport.apply(
+                    self.now(),
+                    TransportCommand::Jump {
+                        folder: FolderId::new(meta.id.clone()),
+                        position: ShowTime::ZERO,
+                    },
+                );
+            }
+        }
+        self.project_changed();
+        self.ltc.start(ltc, fps);
+        CommandResult::with_path(path.display().to_string())
     }
 
     fn recover(&mut self) -> CommandResult {
@@ -1571,19 +1568,14 @@ impl AppState {
         self.open(&path)
     }
 
-    fn import_audio(&mut self, path: &Path) -> CommandResult {
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(e) => return CommandResult::failed(format!("cannot read {}: {e}", path.display())),
-        };
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "audio".into());
-        let asset: Asset = match self.media.import(&name, bytes) {
-            Ok(asset) => asset,
-            Err(e) => return CommandResult::failed(e),
-        };
+    /// Register an already-decoded file and put it in the project.
+    ///
+    /// The decode happened off the UI thread; this only takes the lock long enough to record
+    /// the asset. An asset the project already has is a no-op, so importing the same song
+    /// twice does not create a second entry.
+    pub fn import_prepared(&mut self, prepared: crate::media::Prepared) -> CommandResult {
+        let name = prepared.asset.name.clone();
+        let asset = self.media.insert_prepared(prepared);
         let already = self.doc.project().assets.iter().any(|a| a.id == asset.id);
         if already {
             return CommandResult::with_path(name);
@@ -1593,6 +1585,16 @@ impl AppState {
             CommandResult::with_path(name)
         } else {
             result
+        }
+    }
+
+    /// The synchronous import, for callers that already have the state locked (tests, and any
+    /// path that is not the window's `command`). The window goes through `prepare` off-thread
+    /// and then [`AppState::import_prepared`], so a song never blocks the UI.
+    fn import_audio(&mut self, path: &Path) -> CommandResult {
+        match crate::media::prepare_file(path) {
+            Ok(prepared) => self.import_prepared(prepared),
+            Err(e) => CommandResult::failed(e),
         }
     }
 
@@ -2503,6 +2505,58 @@ mod tests {
 
     fn state() -> AppState {
         AppState::demo()
+    }
+
+    /// A short WAV, for the tests that need a real file to import.
+    fn tone_wav(seconds: f32) -> Vec<u8> {
+        let frames = (crate::media::RATE as f32 * seconds) as usize;
+        let samples: Vec<f32> = (0..frames)
+            .map(|i| {
+                (i as f32 / crate::media::RATE as f32 * 440.0 * std::f32::consts::TAU).sin() * 0.5
+            })
+            .collect();
+        crate::media::wav_from_f32(&samples, 1, crate::media::RATE)
+    }
+
+    /// Importing goes through `prepare` off the thread and `insert_prepared` on it, so both
+    /// halves are exercised: the asset must arrive in the project *and* in the media cache,
+    /// because the timeline asks for its waveform straight afterwards.
+    #[test]
+    fn a_prepared_file_is_registered_by_the_second_half_of_the_import() {
+        let mut s = state();
+        let before = s.snapshot(at(&s, 0)).panel.assets.len();
+        let prepared =
+            crate::media::Media::prepare("prepared.wav", tone_wav(0.25)).expect("prepare");
+        let result = s.import_prepared(prepared);
+        assert!(result.ok, "{:?}", result.error);
+        let snap = s.snapshot(at(&s, 0));
+        assert_eq!(snap.panel.assets.len(), before + 1);
+        let asset = &snap.panel.assets[snap.panel.assets.len() - 1];
+        assert_eq!(asset.name, "prepared.wav");
+        assert_ne!(asset.duration, "0", "the duration came from the decode");
+        assert!(s.peaks(&asset.id).is_some(), "peaks were registered too");
+    }
+
+    /// The same content imported twice is one asset: an operator dragging a song in again
+    /// should not get a duplicate row.
+    #[test]
+    fn preparing_the_same_content_twice_yields_one_asset() {
+        let mut s = state();
+        let wav = tone_wav(0.1);
+        let first = crate::media::Media::prepare("one.wav", wav.clone()).expect("prepare");
+        let second = crate::media::Media::prepare("two.wav", wav).expect("prepare");
+        assert!(s.import_prepared(first).ok);
+        let count = s.snapshot(at(&s, 0)).panel.assets.len();
+        assert!(s.import_prepared(second).ok);
+        assert_eq!(s.snapshot(at(&s, 0)).panel.assets.len(), count);
+    }
+
+    /// A file that cannot be decoded is refused before the state is touched.
+    #[test]
+    fn a_bad_file_is_refused_by_prepare() {
+        assert!(crate::media::Media::prepare("notes.txt", b"hello".to_vec()).is_err());
+        assert!(crate::media::Media::prepare("noext", b"hello".to_vec()).is_err());
+        assert!(crate::media::Media::prepare("broken.wav", b"not a wav".to_vec()).is_err());
     }
 
     fn folder_view_of(snapshot: &Snapshot) -> crate::view::FolderView {

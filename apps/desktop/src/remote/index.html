@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>HS Control — Remote</title>
+    <style>{{STYLE}}</style>
+  </head>
+  <body>
+    <header class="top">
+      <div class="title">
+        <span class="dot" id="link" aria-hidden="true"></span>
+        <span id="project">HS Control</span>
+      </div>
+      <div class="badges">
+        <span class="badge" id="folder">—</span>
+        <span class="badge" id="state">—</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="clocks" aria-label="Clocks">
+        <div class="big">
+          <span class="label">Hiện tại</span>
+          <span class="time" id="now" data-testid="clock">00:00:00:00</span>
+        </div>
+        <div class="small">
+          <span class="label">Còn lại</span>
+          <span class="time" id="remaining">00:00:00</span>
+        </div>
+        <div class="small">
+          <span class="label">Cue tiếp theo</span>
+          <span class="time">
+            <span class="countdown" id="countdown">—</span>
+            <span class="cue-name" id="next"></span>
+          </span>
+        </div>
+      </section>
+
+      <section class="transport" id="transport" aria-label="Transport">
+        <button class="key" data-cmd="return_to_start" aria-label="Về đầu">⏮</button>
+        <button class="key play" data-cmd="play" id="play" aria-label="Phát">▶</button>
+        <button class="key" data-cmd="pause" aria-label="Tạm dừng">⏸</button>
+        <button class="key" data-cmd="stop" aria-label="Dừng">⏹</button>
+        <button class="key" data-cmd="next_cue" aria-label="Cue kế">⏭</button>
+      </section>
+
+      <section class="cues" id="cues" aria-label="Cues">
+        <h2>Cue</h2>
+        <ol id="cuelist"></ol>
+      </section>
+
+      <p class="status" id="status" role="status" aria-live="polite"></p>
+    </main>
+
+    <footer>
+      <span>Không mã hoá — chỉ dùng trong LAN tin cậy.</span>
+      <a href="/review" id="review">Chế độ chỉ xem</a>
+    </footer>
+
+    <script type="module">{{SCRIPT}}</script>
+  </body>
+</html>

@@ -1,0 +1,684 @@
+<script lang="ts">
+  /**
+   * The timeline canvas.
+   *
+   * The canvas is redrawn in `requestAnimationFrame` while playing and on demand otherwise,
+   * so the playhead moves at the display rate and scrolling stays smooth. State that only
+   * affects drawing (viewport, selection, hover, drag) lives here rather than in the store,
+   * which keeps Svelte from re-rendering the tree on every mouse move.
+   *
+   * Dragging edits a local copy for the frames in between and sends one command when the
+   * drag ends: a show computer on a slow link must not send sixty commands per second, and
+   * the core's history should have one undo step per drag, not sixty.
+   */
+  import { onMount, untrack } from 'svelte';
+  import { assetPeaks } from '../lib/bridge';
+  import { defaultDuration } from '../lib/cues';
+  import { fpsById } from '../lib/fps';
+  import { ns } from '../lib/format';
+  import { t } from '../lib/i18n/index.svelte';
+  import { draw, DARK } from '../lib/render';
+  import { show } from '../lib/store.svelte';
+  import {
+    clipRect,
+    cueRect,
+    cuesInRect,
+    keyframeAt,
+    keyframeDrag,
+    hitTest,
+    layoutLanes,
+    movedStart,
+    resizedDuration,
+    resizedStart,
+    scrollBy,
+    timeAtX,
+    zoomAt,
+    type Rect,
+    type Viewport,
+  } from '../lib/timeline';
+  import { timecodeOf } from '../lib/timecode';
+  import type { Command, CueView } from '../lib/types';
+
+  interface Props {
+    /** Called when the user asks for something that changes the project. */
+    oncommand?: (cmd: Command) => void;
+    /** Row height scale, for a denser or roomier view. */
+    dense?: boolean;
+    /** Called with the cue the user just selected, so the inspector can follow. */
+    onselect?: (id: number | null) => void;
+    /** The cue selected elsewhere (the sidebar), mirrored into the canvas selection. */
+    selectedCue?: number | null;
+  }
+  let { oncommand, dense = false, onselect, selectedCue = null }: Props = $props();
+
+  /** Width of the lane-name gutter on the left, in CSS pixels. */
+  const GUTTER = 72;
+
+  let canvas = $state<HTMLCanvasElement | null>(null);
+  let wrap = $state<HTMLDivElement | null>(null);
+  /** Width of the lane area, i.e. the canvas, which excludes the gutter. */
+  let width = $state(1000);
+  let viewport = $state<Viewport>({ start: 0n, nsPerPixel: 20_000_000, width: 1000 });
+  let selection = $state<Set<number>>(new Set());
+  let hover = $state<{ x: number; y: number } | null>(null);
+  let marquee = $state<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  /** The rectangle of the cue whose keyframe is being dragged, for the mapping. */
+  let keyDrag = $state<null | { cueId: number; index: number; rect: Rect; startX: number; startY: number }>(
+    null,
+  );
+  let drag = $state<null | {
+    kind: 'body' | 'start' | 'end';
+    cueId: number;
+    startX: number;
+    startY: number;
+    lane: number;
+    /** Every cue moved, with the position it had when the drag began. */
+    original: { id: number; start: bigint; dur: bigint; lane: number }[];
+    moved: boolean;
+  }>(null);
+  /** A keyframe being dragged: drawn from here so the snapshot is never mutated. */
+  let keyPreview = $state<null | { cueId: number; index: number; at: string; value: number }>(null);
+  let dpr = 1;
+  let raf = 0;
+  /** Waveform columns are cached per clip so a redraw does not resample every frame. */
+  let waveforms = $state(new Map<number, { min: number; max: number }[]>());
+
+  const folder = $derived(show.snapshot.folder);
+  const baseLayout = $derived(layoutLanes(folder, dense ? 32 : 48));
+  const fps = $derived(fpsById(show.snapshot.fps));
+
+  /**
+   * While a drag is in flight, the cues are drawn from the preview rather than the snapshot:
+   * the core answers a drag with one snapshot at the end, and waiting for it would make the
+   * drag feel dead.
+   */
+  let preview = $state<Map<number, { start: bigint; dur: bigint; lane: number }> | null>(null);
+
+  const drawFolder = $derived.by(() => {
+    if (!folder) return null;
+    const pending = preview;
+    if (!pending) return folder;
+    return {
+      ...folder,
+      cues: folder.cues.map((c) => {
+        const moved = pending.get(c.id);
+        let next = moved
+          ? { ...c, start: moved.start.toString(), dur: moved.dur.toString(), lane: moved.lane }
+          : c;
+        const key = keyPreview;
+        if (key && key.cueId === c.id && c.keys) {
+          next = {
+            ...next,
+            keys: next.keys!.map((k, i) =>
+              i === key.index ? { at: key.at, value: key.value } : k,
+            ),
+          };
+        }
+        return next;
+      }),
+    };
+  });
+
+  const layout = $derived(layoutLanes(drawFolder, dense ? 32 : 48));
+  const layoutHeight = $derived(baseLayout.height);
+
+  /** Ask for the waveform of every clip that has no cached columns yet. */
+  async function loadPeaks() {
+    if (!folder) return;
+    for (const clip of folder.clips) {
+      if (waveforms.has(clip.id)) continue;
+      if (!show.peaksOf(clip.asset)) {
+        const payload = await assetPeaks(clip.asset);
+        if (payload) show.putPeaks(payload);
+      }
+      const columns = Math.max(64, Math.round(width));
+      const peaks = show.waveform(clip.asset, columns);
+      if (peaks.length > 0) {
+        const next = new Map(waveforms);
+        next.set(clip.id, peaks);
+        waveforms = next;
+      }
+    }
+  }
+
+  /** Redraw once, immediately. */
+  function paint() {
+    const ctx = canvas?.getContext('2d');
+    if (!ctx || !canvas) return;
+    draw(ctx, {
+      viewport: { ...viewport, width },
+      layout,
+      folder: drawFolder,
+      fps,
+      playhead: show.playhead.now(),
+      selection,
+      peaks: waveforms,
+      dpr,
+      showKeyframes: selection.size === 1,
+    });
+  }
+
+  /** The animation loop; only runs while the transport is playing or a drag is live. */
+  function loop() {
+    paint();
+    raf = requestAnimationFrame(loop);
+  }
+
+  function startLoop() {
+    if (!raf) raf = requestAnimationFrame(loop);
+  }
+
+  function stopLoop() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    paint();
+  }
+
+  /** Size the backing store to the lane area and the lanes' height. */
+  function resize() {
+    if (!wrap || !canvas) return;
+    width = Math.max(1, wrap.clientWidth - GUTTER);
+    dpr = window.devicePixelRatio || 1;
+    // The height comes from the *lanes*, which are empty until the first snapshot arrives.
+    // Sizing only once at mount leaves a zero-height canvas and an empty timeline, so this
+    // runs again whenever the layout changes.
+    const height = Math.max(layoutHeight, 120);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+    viewport = { ...viewport, width };
+    paint();
+  }
+
+  onMount(() => {
+    resize();
+    const observer = new ResizeObserver(resize);
+    if (wrap) observer.observe(wrap);
+    const unsubscribe = $effect.root(() => {
+      $effect(() => {
+        if (show.snapshot.transport.state === 'playing') startLoop();
+        else stopLoop();
+      });
+      $effect(() => {
+        // Any cue or lane change repaints, and the canvas may need to grow for new lanes.
+        show.folderRevision;
+        layoutHeight;
+        // `resize` reads and writes the viewport and the width, which are reactive state:
+        // tracking them here would make the effect invalidate itself on every run.
+        untrack(() => resize());
+      });
+      $effect(() => {
+        // A new folder or a new clip means new waveforms to fetch.
+        show.folderRevision;
+        untrack(() => void loadPeaks());
+      });
+      $effect(() => {
+        // Selecting a cue in the sidebar highlights it here; a drag in progress keeps its
+        // own selection, so this only follows when nothing is being moved.
+        const id = selectedCue;
+        if (drag || marquee) return;
+        const has = id !== null && selection.has(id);
+        if (id === null && selection.size === 0) return;
+        if (id !== null && has && selection.size === 1) return;
+        selection = id === null ? new Set() : new Set([id]);
+        untrack(() => paint());
+      });
+    });
+    return () => {
+      observer.disconnect();
+      unsubscribe();
+      if (raf) cancelAnimationFrame(raf);
+    };
+  });
+
+  function toLocal(event: PointerEvent | MouseEvent | WheelEvent): { x: number; y: number } {
+    const rect = canvas!.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }
+
+  function selectedCues(): CueView[] {
+    return (folder?.cues ?? []).filter((c) => selection.has(c.id));
+  }
+
+  function onPointerDown(event: PointerEvent) {
+    const { x, y } = toLocal(event);
+    canvas?.setPointerCapture(event.pointerId);
+
+    // A keyframe of the selected Float cue wins over the cue body: the handles are drawn on
+    // top, so a click on one must edit the key rather than start a move.
+    if (selection.size === 1) {
+      const cue = selectedCues()[0];
+      if (cue && cue.mode === 'float' && cue.keys) {
+        const rect = cueRect({ ...viewport, width }, layout, cue);
+        if (rect) {
+          const index = keyframeAt(rect, cue, x, y);
+          if (index !== null) {
+            keyDrag = { cueId: cue.id, index, rect, startX: x, startY: y };
+            return;
+          }
+        }
+      }
+    }
+
+    const hit = hitTest({ ...viewport, width }, layout, folder?.cues ?? [], x, y);
+    if (hit) {
+      if (event.shiftKey) {
+        const next = new Set(selection);
+        if (next.has(hit.cueId)) next.delete(hit.cueId);
+        else next.add(hit.cueId);
+        selection = next;
+      } else if (!selection.has(hit.cueId)) {
+        selection = new Set([hit.cueId]);
+      }
+      const cue = folder?.cues.find((c) => c.id === hit.cueId);
+      if (!cue) return;
+      onselect?.(cue.id);
+      // A drag moves every selected cue together, which is how a group is retimed.
+      const ids = selection.has(cue.id) ? [...selection] : [cue.id];
+      drag = {
+        kind: hit.kind,
+        cueId: cue.id,
+        startX: x,
+        startY: y,
+        lane: cue.lane,
+        original: (folder?.cues ?? [])
+          .filter((c) => ids.includes(c.id))
+          .map((c) => ({ id: c.id, start: BigInt(c.start), dur: BigInt(c.dur), lane: c.lane })),
+        moved: false,
+      };
+      return;
+    }
+    // Empty space: start a marquee, and clear the selection unless shift is held.
+    if (!event.shiftKey) {
+      selection = new Set();
+      onselect?.(null);
+    }
+    marquee = { x0: x, y0: y, x1: x, y1: y };
+  }
+
+  function onPointerMove(event: PointerEvent) {
+    const { x, y } = toLocal(event);
+    hover = { x, y };
+
+    if (keyDrag) {
+      const cue = folder?.cues.find((c) => c.id === keyDrag!.cueId);
+      if (!cue?.keys) return;
+      const next = keyframeDrag(
+        cue,
+        keyDrag.index,
+        x - keyDrag.startX,
+        y - keyDrag.startY,
+        keyDrag.rect,
+        viewport,
+        fps,
+      );
+      if (!next) return;
+      keyPreview = {
+        cueId: cue.id,
+        index: keyDrag.index,
+        at: next.at.toString(),
+        value: next.value,
+      };
+      paint();
+      return;
+    }
+
+    if (marquee) {
+      marquee = { ...marquee, x1: x, y1: y };
+      return;
+    }
+    if (drag) {
+      const active = drag;
+      const dx = x - active.startX;
+      const principal = active.original.find((o) => o.id === active.cueId);
+      if (!principal) return;
+      const moved = new Map<number, { start: bigint; dur: bigint; lane: number }>();
+      if (active.kind === 'body') {
+        const newStart = movedStart(principal.start, dx, viewport, fps);
+        const delta = newStart - principal.start;
+        for (const o of active.original) {
+          // A group move that would take any cue before zero stops the whole group at the
+          // edge, so the cues keep their spacing instead of bunching up.
+          const start = o.start + delta;
+          moved.set(o.id, {
+            start: start < 0n ? 0n : start,
+            dur: o.dur,
+            lane: o.lane,
+          });
+        }
+        // Vertical drag moves the cue to another lane, but only for a single cue: a group
+        // would need an offset for every lane and that is a different gesture.
+        if (active.original.length === 1) {
+          const row = layout.rows.find((r) => y >= r.y && y < r.y + r.h);
+          if (row) moved.set(active.cueId, { ...moved.get(active.cueId)!, lane: row.lane.id });
+        }
+      } else if (active.kind === 'end') {
+        for (const o of active.original) {
+          moved.set(o.id, {
+            start: o.start,
+            dur: resizedDuration(o.start, o.dur, dx, viewport, fps),
+            lane: o.lane,
+          });
+        }
+      } else {
+        for (const o of active.original) {
+          const next = resizedStart(o.start, o.dur, dx, viewport, fps);
+          moved.set(o.id, { start: next.start, dur: next.dur, lane: o.lane });
+        }
+      }
+      active.moved = true;
+      preview = moved;
+      paint();
+    }
+  }
+
+  function onPointerUp(event: PointerEvent) {
+    const { x, y } = toLocal(event);
+    canvas?.releasePointerCapture(event.pointerId);
+
+    if (keyDrag) {
+      const cue = folder?.cues.find((c) => c.id === keyDrag!.cueId);
+      const preview = keyPreview;
+      keyDrag = null;
+      if (cue && preview) {
+        // The command carries the whole cue with the key moved, so the core stores the same
+        // curve the operator just dragged.
+        const keys = (cue.keys ?? []).map((k, i) =>
+          i === preview.index ? { at: preview.at, value: preview.value } : k,
+        );
+        oncommand?.({ kind: 'set_cue', cue: { ...toCommand(cue), keys } });
+      }
+      keyPreview = null;
+      paint();
+      return;
+    }
+
+    if (marquee) {
+      const ids = cuesInRect({ ...viewport, width }, layout, folder?.cues ?? [], marquee);
+      selection = new Set(event.shiftKey ? [...selection, ...ids] : ids);
+      marquee = null;
+      onselect?.(ids[ids.length - 1] ?? null);
+      paint();
+      return;
+    }
+
+    if (drag) {
+      const moved = preview;
+      drag = null;
+      preview = null;
+      if (moved) {
+        // One command per cue: the core applies them as separate undo steps only if the
+        // caller asks, and a group move reads as one action, so they are sent in a batch.
+        for (const [id, next] of moved) {
+          const cue = folder?.cues.find((c) => c.id === id);
+          if (!cue) continue;
+          oncommand?.({
+            kind: 'set_cue',
+            cue: toCommand({ ...cue, start: next.start.toString(), dur: next.dur.toString(), lane: next.lane }),
+          });
+        }
+      }
+      paint();
+    }
+    void x;
+    void y;
+  }
+
+  /** A cue as the command wants it. */
+  function toCommand(cue: CueView) {
+    return {
+      id: cue.id,
+      lane: cue.lane,
+      name: cue.name,
+      start: cue.start,
+      dur: cue.dur,
+      muted: cue.muted,
+      address: cue.address,
+      mode: cue.mode,
+      color: cue.color,
+      note: cue.note,
+      ...(cue.chase ? { chase: cue.chase } : {}),
+      ...(cue.keys ? { keys: cue.keys } : {}),
+      ...(cue.interp ? { interp: cue.interp } : {}),
+      ...(cue.midi ? { midi: cue.midi } : {}),
+      ...(cue.target ? { target: cue.target } : {}),
+    };
+  }
+
+  function onWheel(event: WheelEvent) {
+    event.preventDefault();
+    const { x } = toLocal(event);
+    if (event.ctrlKey || event.metaKey) {
+      viewport = zoomAt(viewport, event.deltaY > 0 ? 1.15 : 0.87, x);
+    } else {
+      // A trackpad sends both axes; the horizontal one is the one a timeline wants.
+      const dx = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      viewport = scrollBy(viewport, dx);
+    }
+    paint();
+  }
+
+  function onDblClick(event: MouseEvent) {
+    const rect = canvas!.getBoundingClientRect();
+    const at = timeAtX({ ...viewport, width }, event.clientX - rect.left);
+    oncommand?.({ kind: 'seek', position: at.toString() });
+  }
+
+  /** Fit the whole folder in view. */
+  export function zoomToFit() {
+    const end = BigInt(show.snapshot.folderEnd);
+    const span = end > 0n ? end : 60_000_000_000n;
+    viewport = { start: 0n, nsPerPixel: Number(span) / Math.max(1, width - 20), width };
+    paint();
+  }
+
+  export function zoomIn() {
+    viewport = zoomAt(viewport, 0.8, width / 2);
+    paint();
+  }
+
+  export function zoomOut() {
+    viewport = zoomAt(viewport, 1.25, width / 2);
+    paint();
+  }
+
+  /** Add a cue on the first lane of the right kind, at the playhead. */
+  export function addCue(kind: 'video' | 'audio' = 'video') {
+    const lane = folder?.lanes.find((l) => l.kind === kind) ?? folder?.lanes[0];
+    if (!lane) return;
+    const start = show.playhead.now();
+    const dur = defaultDuration(fps);
+    oncommand?.({ kind: 'add_cue', lane: lane.id, start: start.toString(), dur: dur.toString() });
+  }
+
+  /** The selected cue ids, for "select all" style actions from the app shell. */
+  export function selected(): number[] {
+    return [...selection];
+  }
+
+  const hoverTime = $derived(hover ? timeAtX({ ...viewport, width }, hover.x) : null);
+  const hoverClip = $derived.by(() => {
+    if (!hover || !drawFolder) return null;
+    for (const clip of drawFolder.clips) {
+      const rect = clipRect({ ...viewport, width }, layout, clip, 0n);
+      if (!rect) continue;
+      if (hover.x >= rect.x && hover.x <= rect.x + rect.w && hover.y >= rect.y && hover.y <= rect.y + rect.h) {
+        return clip;
+      }
+    }
+    return null;
+  });
+
+  /** Keyboard access, so the timeline is usable without a pointer. */
+  function onKeyDown(event: KeyboardEvent) {
+    switch (event.key) {
+      case 'ArrowLeft':
+        oncommand?.({ kind: 'nudge', frames: event.shiftKey ? -10 : -1 });
+        break;
+      case 'ArrowRight':
+        oncommand?.({ kind: 'nudge', frames: event.shiftKey ? 10 : 1 });
+        break;
+      case 'Home':
+        oncommand?.({ kind: 'seek', position: '0' });
+        break;
+      case 'a':
+        if (event.metaKey || event.ctrlKey) {
+          event.preventDefault();
+          selection = new Set((folder?.cues ?? []).map((c) => c.id));
+          paint();
+        }
+        return;
+      default:
+        return;
+    }
+    event.preventDefault();
+  }
+
+  /** Split the selected cues at the playhead. */
+  export function splitSelection(at: bigint = show.playhead.now()) {
+    const ids = [...selection];
+    if (ids.length === 0) return;
+    oncommand?.({ kind: 'split_cues', ids, at: at.toString() });
+  }
+
+  const cursor = $derived.by(() => {
+    if (keyDrag) return 'grabbing';
+    if (drag) return drag.kind === 'body' ? 'grabbing' : 'ew-resize';
+    return 'default';
+  });
+
+  let _ = ns;
+</script>
+
+<div class="timeline" bind:this={wrap}>
+  <div class="gutter" aria-hidden="true">
+    {#each baseLayout.rows as row (row.lane.id)}
+      <div class="lane" style="top: {row.y}px; height: {row.h}px">
+        <span class="lname">{row.lane.name}</span>
+        <span class="lkind" class:rec={row.lane.kind === 'rec'}>{row.lane.kind}</span>
+      </div>
+    {/each}
+  </div>
+  <canvas
+    bind:this={canvas}
+    onpointerdown={onPointerDown}
+    onpointermove={onPointerMove}
+    onpointerup={onPointerUp}
+    onpointercancel={onPointerUp}
+    onwheel={onWheel}
+    ondblclick={onDblClick}
+    aria-label={t('timeline.zoomHint')}
+    tabindex="0"
+    onkeydown={onKeyDown}
+    style="cursor: {cursor}"
+  ></canvas>
+  {#if hover && hoverTime !== null}
+    <div class="hint" style="left: {hover.x + 12}px; top: {hover.y + 12}px">
+      {#if hoverClip}
+        <span>{hoverClip.name}</span>
+        <span class="dim">
+          {timecodeOf(hoverTime - BigInt(hoverClip.start) + BigInt(hoverClip.trimIn), fps)}
+        </span>
+      {:else}
+        {timecodeOf(hoverTime, fps)}
+      {/if}
+    </div>
+  {/if}
+  {#if marquee}
+    <div
+      class="marquee"
+      style="left: {Math.min(marquee.x0, marquee.x1)}px; top: {Math.min(marquee.y0, marquee.y1)}px;
+             width: {Math.abs(marquee.x1 - marquee.x0)}px; height: {Math.abs(marquee.y1 - marquee.y0)}px"
+    ></div>
+  {/if}
+  {#if !folder}
+    <p class="empty">{t('timeline.empty')}</p>
+  {:else if folder.cues.length === 0 && folder.clips.length === 0}
+    <p class="empty">{t('timeline.empty')}</p>
+  {/if}
+</div>
+
+<style>
+  .timeline {
+    position: relative;
+    overflow: hidden;
+    background: var(--bg);
+    flex: 1;
+    min-height: 0;
+  }
+  canvas {
+    display: block;
+    touch-action: none;
+    margin-left: 72px;
+  }
+  .gutter {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 72px;
+    height: 100%;
+    pointer-events: none;
+    border-right: 1px solid var(--line);
+    background: var(--panel);
+  }
+  .lane {
+    position: absolute;
+    left: 0;
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border-bottom: 1px solid var(--line);
+    overflow: hidden;
+  }
+  .lname {
+    font-size: 11px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lkind {
+    font-size: 8px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .lkind.rec {
+    color: var(--danger);
+  }
+  .hint {
+    position: absolute;
+    pointer-events: none;
+    display: flex;
+    gap: 8px;
+    padding: 2px 6px;
+    font: 11px var(--font-mono);
+    color: var(--text);
+    background: rgba(20, 24, 34, 0.92);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .hint .dim {
+    color: var(--muted);
+  }
+  .marquee {
+    position: absolute;
+    pointer-events: none;
+    border: 1px solid var(--accent);
+    background: rgba(94, 161, 255, 0.12);
+  }
+  .empty {
+    position: absolute;
+    inset: auto 0 40% 0;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13px;
+    pointer-events: none;
+  }
+</style>

@@ -16,8 +16,22 @@
         "title": "HS Control",
         "width": 1440,
         "height": 900,
-        "minWidth": 960,
-        "minHeight": 600
+        "minWidth": 1180,
+        "minHeight": 640
+      },
+      {
+        "label": "mini",
+        "title": "HS Control \u2014 Mini",
+        "url": "mini.html",
+        "width": 300,
+        "height": 132,
+        "minWidth": 240,
+        "minHeight": 110,
+        "alwaysOnTop": true,
+        "decorations": true,
+        "resizable": true,
+        "skipTaskbar": false,
+        "visible": false
       }
     ],
     "security": {
@@ -33,6 +47,23 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "entitlements": "entitlements.plist",
+      "hardenedRuntime": true
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installerHooks": "windows/firewall.nsh",
+        "displayLanguageSelector": false
+      }
+    },
+    "category": "Utility",
+    "shortDescription": "Show control for Resolume: timecode, cues and backup.",
+    "longDescription": "HS Control runs a cue list against Resolume over OSC, follows LTC timecode, serves a web remote on the show LAN, and keeps a second machine ready to take over."
   }
 }

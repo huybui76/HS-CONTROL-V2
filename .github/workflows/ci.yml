@@ -39,3 +39,14 @@ jobs:
       - name: Svelte check
         run: npm run check
         working-directory: apps/desktop
+      - name: Selftest (must run on a bare runner)
+        # The selftest has to survive a machine with no audio interface and no controller: a
+        # report that refuses to run is useless on the one machine that needs it.
+        run: cargo run -p hs-selftest -- --json --port 45999 | tee /tmp/selftest.json
+      - name: Remote browser tests
+        # The remote is only exercised in a browser: Playwright drives the system Edge, which
+        # the macOS runner has. Windows would need the same browser installed, so the step is
+        # limited to the runner that has it rather than being skipped silently on the other.
+        if: runner.os == 'macOS'
+        run: npm run test:e2e
+        working-directory: apps/desktop

@@ -1,9 +1,10 @@
 ---
 source: crates/hs-model/tests/model.rs
+assertion_line: 109
 expression: "serde_json::to_string_pretty(&sample()).unwrap()"
 ---
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "Demo show",
   "fps": "25",
   "folders": [
@@ -36,14 +37,10 @@ expression: "serde_json::to_string_pretty(&sample()).unwrap()"
           "height": 48
         }
       ],
-      "cues": [
+      "cue_defs": [
         {
           "id": 5,
-          "lane": 2,
           "name": "Intro",
-          "start": 1000000000,
-          "dur": 4000000000,
-          "muted": false,
           "address": "/composition/layers/1/clips/2/connect",
           "target": "all",
           "mode": {
@@ -68,11 +65,7 @@ expression: "serde_json::to_string_pretty(&sample()).unwrap()"
         },
         {
           "id": 6,
-          "lane": 2,
           "name": "",
-          "start": 6000000000,
-          "dur": 1000000000,
-          "muted": false,
           "address": "/composition/layers/2/clips/1/connect",
           "target": {
             "only": [
@@ -99,11 +92,7 @@ expression: "serde_json::to_string_pretty(&sample()).unwrap()"
         },
         {
           "id": 7,
-          "lane": 4,
           "name": "",
-          "start": 8000000000,
-          "dur": 2000000000,
-          "muted": false,
           "address": "/composition/layers/2/video/opacity",
           "target": "all",
           "mode": {
@@ -122,6 +111,32 @@ expression: "serde_json::to_string_pretty(&sample()).unwrap()"
           },
           "color": "#3dffa0",
           "note": "fade in"
+        }
+      ],
+      "placements": [
+        {
+          "id": 10,
+          "cue": 5,
+          "lane": 2,
+          "start": 1000000000,
+          "dur": 4000000000,
+          "muted": false
+        },
+        {
+          "id": 11,
+          "cue": 6,
+          "lane": 2,
+          "start": 6000000000,
+          "dur": 1000000000,
+          "muted": false
+        },
+        {
+          "id": 12,
+          "cue": 7,
+          "lane": 4,
+          "start": 8000000000,
+          "dur": 2000000000,
+          "muted": false
         }
       ],
       "audio_clips": [
@@ -208,5 +223,5 @@ expression: "serde_json::to_string_pretty(&sample()).unwrap()"
     "takeover_ms": 800,
     "follow_main": true
   },
-  "next_id": 10
+  "next_id": 13
 }

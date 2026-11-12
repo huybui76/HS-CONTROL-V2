@@ -31,6 +31,7 @@
     movedStart,
     resizedDuration,
     resizedStart,
+    rowAtY,
     RULER_HEIGHT,
     scrollBy,
     timeAtX,
@@ -540,6 +541,47 @@
     }
   }
 
+  /**
+   * Drop a cue dragged from the sidebar onto a lane.
+   *
+   * The sidebar sends the cue *definition's* id in `application/x-hs-cue`; the lane and the
+   * time come from where the pointer is, so an operator drops a cue where they mean to place
+   * it. The x is measured against the canvas, which is inset by the gutter, and `timeAtX`
+   * converts it through the same viewport the drawing uses.
+   */
+  function onDrop(event: DragEvent) {
+    const raw = event.dataTransfer?.getData('application/x-hs-cue');
+    if (!raw) return;
+    const cue = Number.parseInt(raw, 10);
+    if (!Number.isFinite(cue)) return;
+    event.preventDefault();
+    const target = event.currentTarget as HTMLElement | null;
+    const rect = target?.getBoundingClientRect();
+    if (!rect) return;
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const row = rowAtY(layout, y);
+    if (!row || row.lane.kind === 'audio' || row.lane.locked) return;
+    const start = timeAtX(viewport, x);
+    // A placed cue is the width the operator dragged it to be: the default is two frames,
+    // which is long enough to see and grab, short enough for a trigger.
+    const dur = (BigInt(fps.den) * 1_000_000_000n * 2n) / BigInt(fps.num);
+    oncommand?.({
+      kind: 'place_cue',
+      cue,
+      lane: row.lane.id,
+      start: start.toString(),
+      dur: dur.toString(),
+    });
+  }
+
+  function onDragOver(event: DragEvent) {
+    // Only a cue drag is ours; a file drop is the app's, and must keep its own handling.
+    if (!event.dataTransfer?.types.includes('application/x-hs-cue')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  }
+
   function onDblClick(event: MouseEvent) {
     const rect = canvas!.getBoundingClientRect();
     const at = timeAtX({ ...viewport, width }, event.clientX - rect.left);
@@ -673,6 +715,8 @@
     onpointercancel={onPointerUp}
     onwheel={onWheel}
     ondblclick={onDblClick}
+    ondragover={onDragOver}
+    ondrop={onDrop}
     aria-label={t('timeline.zoomHint')}
     tabindex="0"
     onkeydown={onKeyDown}

@@ -131,7 +131,9 @@ pub fn asset_frames(audio: &DecodedAudio) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hs_model::{AudioClip, Cue, Folder as ModelFolder, FolderUid, Lane, LaneId, Project};
+    use hs_model::{
+        AudioClip, CueDef, CuePlacement, Folder as ModelFolder, FolderUid, Lane, LaneId, Project,
+    };
 
     fn ms(v: i64) -> ShowTime {
         ShowTime::from_millis(v)
@@ -299,8 +301,14 @@ mod tests {
     #[test]
     fn cues_do_not_affect_the_audio_plan() {
         let (mut f, audio, _) = folder();
-        f.cues
-            .push(Cue::trigger(hs_model::CueId(9), audio, ms(0), "/a"));
+        f.cue_defs.push(CueDef::trigger(hs_model::CueId(9), "/a"));
+        f.placements.push(CuePlacement::new(
+            hs_model::PlacementId(10),
+            hs_model::CueId(9),
+            audio,
+            ms(0),
+            ms(1000),
+        ));
         let (plan, report) = plan_for_folder(&f, &mut library_with(48_000, 48_000), 48_000, 2);
         assert_eq!(plan.clips.len(), 1, "cues are the scheduler's job");
         assert!(report.skipped.is_empty());

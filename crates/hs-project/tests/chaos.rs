@@ -10,7 +10,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use hs_model::{
-    Cue, CueId, CueMode, CueTarget, Folder, FolderUid, Lane, LaneId, LaneKind, Project,
+    CueDef, CueId, CueMode, CuePlacement, CueTarget, Folder, FolderUid, Lane, LaneId, LaneKind,
+    PlacementId, Project,
 };
 use hs_project::{bundle, Autosaver, Document};
 use hs_timecode::{Fps, ShowTime};
@@ -19,13 +20,9 @@ fn project() -> Project {
     let mut project = Project::new("Chaos", Fps::F25);
     let mut folder = Folder::new(FolderUid(1), "SONG", "Song");
     folder.lanes = vec![Lane::new(LaneId(2), "V1", LaneKind::Video)];
-    folder.cues = vec![Cue {
+    folder.cue_defs = vec![CueDef {
         id: CueId(3),
-        lane: LaneId(2),
         name: "Cue".into(),
-        start: ShowTime::ZERO,
-        dur: ShowTime::from_millis(500),
-        muted: false,
         address: "/composition/layers/1/clips/1/connect".into(),
         target: CueTarget::All,
         mode: CueMode::Trigger {
@@ -36,6 +33,13 @@ fn project() -> Project {
         note: String::new(),
         midi: None,
     }];
+    folder.placements = vec![CuePlacement::new(
+        PlacementId(4),
+        CueId(3),
+        LaneId(2),
+        ShowTime::ZERO,
+        ShowTime::from_millis(500),
+    )];
     project.folders.push(folder);
     project.next_id = 10;
     project

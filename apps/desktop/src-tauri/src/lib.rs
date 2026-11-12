@@ -12,6 +12,7 @@
 //! reloaded webview asks for a snapshot and is instantly up to date without the show
 //! noticing.
 
+mod audition;
 mod lan;
 mod media;
 mod runtime;

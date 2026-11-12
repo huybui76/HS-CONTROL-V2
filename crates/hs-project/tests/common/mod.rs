@@ -12,6 +12,10 @@ pub fn ms(v: i64) -> ShowTime {
 }
 
 /// A small but complete project: every cue mode, every lane kind, an audio clip, outputs.
+///
+/// Each cue is one definition plus one placement, which is the shape a v1 show takes after
+/// the upgrade. `cue_defs[i]` and `placements[i]` line up, and the placement ids are the
+/// highest in the project, so the existing id expectations hold.
 pub fn sample() -> Project {
     let mut p = Project::new("Demo show", Fps::F25);
     p.outputs = vec![
@@ -45,7 +49,7 @@ pub fn sample() -> Project {
     ];
 
     let trig = CueId(p.alloc_id());
-    f.cues.push(Cue {
+    f.cue_defs.push(CueDef {
         name: "Intro".into(),
         mode: CueMode::Trigger {
             args: vec![Arg::Int(1)],
@@ -58,20 +62,19 @@ pub fn sample() -> Project {
             kind: MidiKind::Note,
             number: 26,
         }),
-        dur: ms(4000),
-        ..Cue::trigger(trig, v1, ms(1000), "/composition/layers/1/clips/2/connect")
+        ..CueDef::trigger(trig, "/composition/layers/1/clips/2/connect")
     });
     let piano = CueId(p.alloc_id());
-    f.cues.push(Cue {
+    f.cue_defs.push(CueDef {
         mode: CueMode::Piano {
             on: vec![Arg::Int(1)],
             off: vec![Arg::Int(0)],
         },
         target: CueTarget::Only(vec!["resolume".into()]),
-        ..Cue::trigger(piano, v1, ms(6000), "/composition/layers/2/clips/1/connect")
+        ..CueDef::trigger(piano, "/composition/layers/2/clips/1/connect")
     });
     let fader = CueId(p.alloc_id());
-    f.cues.push(Cue {
+    f.cue_defs.push(CueDef {
         mode: CueMode::Float {
             keys: vec![
                 Keyframe {
@@ -85,10 +88,9 @@ pub fn sample() -> Project {
             ],
             interp: Interp::Ease,
         },
-        dur: ms(2000),
         color: "#3dffa0".into(),
         note: "fade in".into(),
-        ..Cue::trigger(fader, rec, ms(8000), "/composition/layers/2/video/opacity")
+        ..CueDef::trigger(fader, "/composition/layers/2/video/opacity")
     });
 
     let clip = ClipId(p.alloc_id());
@@ -110,10 +112,95 @@ pub fn sample() -> Project {
         name: "Verse".into(),
     });
 
+    for (cue, lane, start, dur) in [
+        (trig, v1, ms(1000), ms(4000)),
+        (piano, v1, ms(6000), ms(1000)),
+        (fader, rec, ms(8000), ms(2000)),
+    ] {
+        let id = PlacementId(p.alloc_id());
+        f.placements
+            .push(CuePlacement::new(id, cue, lane, start, dur));
+    }
+
     p.folders.push(f);
     p
 }
 
-pub fn first_cue_mut(p: &mut Project) -> &mut Cue {
-    &mut p.folders[0].cues[0]
+pub fn first_cue_mut(p: &mut Project) -> &mut CueDef {
+    &mut p.folders[0].cue_defs[0]
+}
+
+pub fn first_placement_mut(p: &mut Project) -> &mut CuePlacement {
+    &mut p.folders[0].placements[0]
+}
+
+// ---------------------------------------------------------------- test cues
+
+/// The pre-split shape of a cue, for the tests.
+///
+/// A v1 cue was one record holding both the reusable half and its single position. Tests are
+/// written in those terms because that is the mental model of a cue list, and
+/// [`LegacyCue::split`] turns one into the pair the model now stores. Existing tests keep
+/// reading `cue.start` or `cue.name` without having to care which side owns it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LegacyCue {
+    pub id: CueId,
+    pub lane: LaneId,
+    pub name: String,
+    pub start: ShowTime,
+    pub dur: ShowTime,
+    pub muted: bool,
+    pub address: String,
+    pub target: CueTarget,
+    pub mode: CueMode,
+    pub color: String,
+    pub note: String,
+    pub midi: Option<MidiBinding>,
+}
+
+impl LegacyCue {
+    /// A Trigger sending `1` to `address`.
+    pub fn trigger(id: CueId, lane: LaneId, start: ShowTime, address: impl Into<String>) -> Self {
+        Self {
+            id,
+            lane,
+            name: String::new(),
+            start,
+            dur: ShowTime::from_secs(1),
+            muted: false,
+            address: address.into(),
+            target: CueTarget::All,
+            mode: CueMode::Trigger {
+                args: vec![Arg::Int(1)],
+                chase: None,
+            },
+            color: DEFAULT_COLOR.to_owned(),
+            note: String::new(),
+            midi: None,
+        }
+    }
+
+    pub fn def(&self) -> CueDef {
+        CueDef {
+            id: self.id,
+            name: self.name.clone(),
+            address: self.address.clone(),
+            target: self.target.clone(),
+            mode: self.mode.clone(),
+            color: self.color.clone(),
+            note: self.note.clone(),
+            midi: self.midi,
+        }
+    }
+
+    pub fn placement(&self, id: PlacementId) -> CuePlacement {
+        CuePlacement {
+            id,
+            cue: self.id,
+            lane: self.lane,
+            start: self.start,
+            dur: self.dur,
+            muted: self.muted,
+        }
+    }
 }

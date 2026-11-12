@@ -12,6 +12,8 @@ const lanes: LaneView[] = [
 function cue(id: number, lane: number, start: bigint, dur: bigint): CueView {
   return {
     id,
+    cue: id,
+    uses: 1,
     lane,
     name: `Cue ${id}`,
     start: start.toString(),
@@ -26,7 +28,17 @@ function cue(id: number, lane: number, start: bigint, dur: bigint): CueView {
 }
 
 function folder(cues: CueView[]): FolderView {
-  return { uid: 1, id: 'S', name: 'Song', offset: '0', color: '#5ea1ff', lanes, cues, clips: [] };
+  return {
+    uid: 1,
+    id: 'S',
+    name: 'Song',
+    offset: '0',
+    color: '#5ea1ff',
+    lanes,
+    cues,
+    cueDefs: [],
+    clips: [],
+  };
 }
 
 /** A canvas context that counts calls, so the test can assert the work done. */

@@ -38,7 +38,12 @@ export interface MidiBindingView {
 export type CueTarget = 'all' | { only: string[] };
 
 export interface CueView {
+  /** The placement's id: what a row on the timeline selects and drags. */
   id: number;
+  /** The definition this row places. Two rows may share it. */
+  cue: number;
+  /** How many rows of this song place the same definition, counting this one. */
+  uses: number;
   lane: number;
   name: string;
   start: Nanos;
@@ -80,8 +85,48 @@ export interface FolderView {
   offset: Nanos;
   color: string;
   lanes: LaneView[];
+  /** One row per placement: what the timeline draws. */
   cues: CueView[];
+  /** The song's cue definitions, each once, with how many rows place it. */
+  cueDefs: CueDefView[];
   clips: ClipView[];
+}
+
+/** A cue definition: the reusable half of a cue, with no position. */
+export interface CueDefView {
+  id: number;
+  name: string;
+  /** How many times this cue is placed on the song's timeline. */
+  uses: number;
+  address: string;
+  target: CueTarget;
+  mode: CueModeName;
+  args?: unknown[];
+  color: string;
+  note: string;
+  keys?: KeyView[];
+  chase?: Nanos;
+  midi?: MidiBindingView;
+  interp?: 'linear' | 'hold' | 'ease';
+}
+
+/**
+ * One song as the sidebar's song list shows it.
+ *
+ * It carries the song's cue definitions, so the sidebar can list every song's cues without the
+ * song being the one open on the timeline. The list is rebuilt only when the document changes,
+ * so this costs nothing per tick.
+ */
+export interface FolderSummary {
+  uid: number;
+  id: string;
+  name: string;
+  color: string;
+  /** The song's timecode offset. */
+  offset: Nanos;
+  /** How many rows the song has on its timeline. */
+  rows: number;
+  cueDefs: CueDefView[];
 }
 
 /** What the engine reports about the transport, for interpolation. */
@@ -169,6 +214,25 @@ export interface AssetView {
   name: string;
   ext: string;
   duration: Nanos;
+  /** Size of the stored file, in bytes. The UI formats it. */
+  bytes: number;
+  /** How many songs place a clip of this file. */
+  songs: number;
+}
+
+/**
+ * The audition row under the music list.
+ *
+ * Auditioning is not part of the show: this describes the monitor, never the transport.
+ */
+export interface AuditionView {
+  asset?: string;
+  playing: boolean;
+  looping: boolean;
+  speed: number;
+  position: Nanos;
+  length: Nanos;
+  error?: string;
 }
 
 export interface RemoteView {
@@ -229,6 +293,7 @@ export interface AutomationView {
 /** Everything that is not the show or the transport: the panels and their lists. */
 export interface Panel {
   outputs: OutputView[];
+  audition: AuditionView;
   midi: MidiPanel;
   osc: OscPanel;
   automation: AutomationView;
@@ -264,7 +329,7 @@ export interface Snapshot {
   projectName: string;
   fps: FpsId;
   folder: FolderView | null;
-  folders: { uid: number; id: string; name: string; color: string }[];
+  folders: FolderSummary[];
   transport: TransportView;
   status: StatusView;
   /** Length of the current folder, for the "remaining" clock. */
@@ -340,6 +405,17 @@ export type Command =
   | { kind: 'delete_cues'; ids: number[] }
   | { kind: 'duplicate_cues'; ids: number[] }
   | { kind: 'add_cue'; lane: number; start: Nanos; dur: Nanos }
+  | {
+      kind: 'place_cue';
+      cue: number;
+      folder?: number;
+      lane: number;
+      start: Nanos;
+      dur: Nanos;
+    }
+  | { kind: 'delete_cue_defs'; ids: number[] }
+  | { kind: 'set_folder_color'; uid: number; color: string }
+  | { kind: 'set_folder_name'; uid: number; name: string }
   | { kind: 'split_cues'; ids: number[]; at: Nanos }
   | { kind: 'move_cue_in_list'; id: number; before: number | null }
   | { kind: 'set_auto_trigger'; on: boolean }
@@ -389,10 +465,22 @@ export type Command =
   | { kind: 'set_lane_lock'; lane: number; locked: boolean }
   | { kind: 'add_folder'; name: string | null }
   | { kind: 'remove_folder'; uid: number }
+  | { kind: 'audition_play'; asset: string }
+  | { kind: 'audition_pause' }
+  | { kind: 'audition_stop' }
+  | { kind: 'audition_loop'; on: boolean }
+  | { kind: 'audition_speed'; speed: number }
   | { kind: 'send_osc'; address: string; args: unknown[] };
 
 export const EMPTY_PANEL: Panel = {
   outputs: [],
+  audition: {
+    playing: false,
+    looping: false,
+    speed: 1,
+    position: '0',
+    length: '0',
+  },
   midi: { inputs: [], outputs: [], input: null, open: false },
   osc: { bind: '', running: false, learning: false, received: 0, learned: [] },
   automation: {

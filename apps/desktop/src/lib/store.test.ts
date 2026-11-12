@@ -130,9 +130,12 @@ function folderWithCue(start: string): Snapshot['folder'] {
     offset: '0',
     color: '#5ea1ff',
     lanes: [{ id: 2, name: 'V1', kind: 'video', locked: false, height: 48 }],
+    cueDefs: [],
     cues: [
       {
         id: 5,
+        cue: 5,
+        uses: 1,
         lane: 2,
         name: 'Cue',
         start,

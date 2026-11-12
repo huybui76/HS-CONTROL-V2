@@ -165,7 +165,7 @@ fn saving_an_invalid_project_does_not_write_a_copy() {
     let dir = tempfile::tempdir().unwrap();
     let (mut saver, _) = Autosaver::start(dir.path(), 5).unwrap();
     let mut p = small();
-    p.folders[0].cues[0].start = ms(-1);
+    p.folders[0].placements[0].start = ms(-1);
     assert!(saver.save(&p, &no_audio()).is_err());
     assert!(list_snapshots(dir.path()).is_empty());
 }

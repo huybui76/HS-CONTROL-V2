@@ -15,6 +15,6 @@ pub mod ids;
 pub mod model;
 pub mod validate;
 
-pub use ids::{AssetId, ClipId, CueId, FolderUid, LaneId, MarkerId};
+pub use ids::{AssetId, ClipId, CueId, FolderUid, LaneId, MarkerId, PlacementId};
 pub use model::*;
 pub use validate::{is_valid_color, validate, Problem, Report, MAX_ITEMS_PER_FOLDER, MAX_NAME_LEN};

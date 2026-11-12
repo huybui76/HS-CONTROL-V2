@@ -3,7 +3,7 @@ mod common;
 use common::*;
 use hs_model::*;
 use hs_osc::Arg;
-use hs_project::{apply, shift_cues, Command, Document, ProjectError};
+use hs_project::{apply, shift_placements, Command, Document, ProjectError};
 use hs_timecode::ShowTime;
 use proptest::prelude::*;
 
@@ -15,15 +15,46 @@ fn first_folder(d: &Document) -> FolderUid {
     d.project().folders[0].uid
 }
 
-fn new_cue(d: &mut Document, start_ms: i64) -> Cue {
+fn new_cue(d: &mut Document, start_ms: i64) -> LegacyCue {
     let id = CueId(d_alloc(d));
     let lane = d.project().folders[0].lanes[0].id;
-    Cue::trigger(
+    LegacyCue::trigger(
         id,
         lane,
         ms(start_ms),
         "/composition/layers/1/clips/1/connect",
     )
+}
+
+/// Add a cue the way the UI does: one definition plus one placement, as one undo step.
+///
+/// The placement takes the project's next free id, exactly as the app would allocate it.
+fn insert_cue(p: &Project, folder: FolderUid, at: usize, cue: &LegacyCue) -> Command {
+    // The definition is inserted first and claims `next_id`, so the placement needs the id
+    // after it. Both are checked against the same pre-edit project, which is why the
+    // placement's id has to be reserved up front.
+    let placement = cue.placement(PlacementId(p.next_id.max(cue.id.0 + 1)));
+    Command::batch(vec![
+        Command::InsertCueDef {
+            folder,
+            at,
+            cue: cue.def(),
+        },
+        Command::InsertPlacement {
+            folder,
+            at: at.min(p.folders[0].placements.len()),
+            placement,
+        },
+    ])
+}
+
+/// The single placement of a cue, for tests that read `start` or `muted`.
+fn placement_of(p: &Project, cue: CueId) -> &CuePlacement {
+    p.folders
+        .iter()
+        .flat_map(|f| f.placements.iter())
+        .find(|at| at.cue == cue)
+        .expect("the fixture gives every cue one placement")
 }
 
 /// Ids are handed out by the project; tests take the next free one through an edit-free peek.
@@ -39,17 +70,11 @@ fn inserting_and_undoing_a_cue_restores_the_project_exactly() {
     let before = d.project().clone();
     let cue = new_cue(&mut d, 500);
     let uid = first_folder(&d);
-    d.edit(
-        "Add cue",
-        Command::InsertCue {
-            folder: uid,
-            at: 1,
-            cue: cue.clone(),
-        },
-    )
-    .unwrap();
+    let cmd = insert_cue(d.project(), uid, 1, &cue);
+    d.edit("Add cue", cmd).unwrap();
     assert_eq!(d.project().cue_count(), 4);
-    assert_eq!(d.project().folders[0].cues[1], cue);
+    assert_eq!(d.project().folders[0].cue_defs[1], cue.def());
+    assert_eq!(placement_of(d.project(), cue.id).start, cue.start);
     assert!(
         d.project().next_id > cue.id.0,
         "the id counter moved past the new cue"
@@ -122,9 +147,14 @@ fn removing_a_lane_takes_its_cues_and_clips_and_undo_brings_them_back_in_place()
     )
     .unwrap();
     assert_eq!(
-        d.project().folders[0].cues.len(),
+        d.project().folders[0].placements.len(),
         1,
         "only the Rec cue is left"
+    );
+    assert_eq!(
+        d.project().folders[0].cue_defs.len(),
+        3,
+        "the definitions stay: a lane does not own them"
     );
     assert!(validate(d.project()).is_ok());
     d.undo().unwrap();
@@ -152,10 +182,14 @@ fn every_command_kind_can_be_undone_and_redone() {
     let original = d.project().clone();
     let uid = first_folder(&d);
     let f = original.folders[0].clone();
-    let mut next = d.project().next_id;
+    // Start well clear of the counter and leave a gap between allocations: inserting a cue
+    // claims two ids (definition and placement), which would otherwise collide with the next
+    // id this closure hands out.
+    let mut next = d.project().next_id + 1000;
     let mut take = || {
-        next += 1;
-        next - 1
+        let id = next;
+        next += 10;
+        id
     };
 
     let mut steps: Vec<(&str, Command)> = Vec::new();
@@ -178,25 +212,46 @@ fn every_command_kind_can_be_undone_and_redone() {
             lane: edited_lane,
         },
     ));
-    let cue = Cue::trigger(
+    let cue = LegacyCue::trigger(
         CueId(take()),
         lane.id,
         ms(10),
         "/composition/layers/1/clips/9/connect",
     );
+    // The cue goes on the lane this test just inserted, so its definition and placement
+    // are added together and undone as one step.
     steps.push((
         "insert cue",
-        Command::InsertCue {
+        Command::InsertCueDef {
             folder: uid,
             at: 0,
-            cue: cue.clone(),
+            cue: cue.def(),
+        },
+    ));
+    steps.push((
+        "place cue",
+        Command::InsertPlacement {
+            folder: uid,
+            at: 0,
+            // Above both the definition's id and the counter the step above advanced.
+            placement: cue.placement(PlacementId(cue.id.0 + 1)),
         },
     ));
     let mut edited_cue = cue.clone();
     edited_cue.start = ms(777);
     edited_cue.muted = true;
-    steps.push(("set cue", Command::SetCue { cue: edited_cue }));
-    steps.push(("remove cue", Command::RemoveCue { cue: f.cues[0].id }));
+    steps.push((
+        "set cue",
+        Command::SetPlacement {
+            placement: edited_cue.placement(PlacementId(cue.id.0 + 1)),
+        },
+    ));
+    steps.push((
+        "remove cue",
+        Command::RemoveCueDef {
+            cue: f.cue_defs[0].id,
+        },
+    ));
     let mut clip = f.audio_clips[0].clone();
     clip.gain_db = -6.0;
     steps.push(("set clip", Command::SetClip { clip }));
@@ -311,7 +366,10 @@ fn removing_missing_things_is_not_found() {
         Command::RemoveFolder {
             uid: FolderUid(999),
         },
-        Command::RemoveCue { cue: CueId(999) },
+        Command::RemoveCueDef { cue: CueId(999) },
+        Command::RemovePlacement {
+            placement: PlacementId(999),
+        },
         Command::RemoveClip { clip: ClipId(999) },
         Command::RemoveMarker {
             marker: MarkerId(999),
@@ -355,10 +413,10 @@ fn removing_missing_things_is_not_found() {
 fn a_rejected_edit_leaves_the_project_and_history_untouched() {
     let mut d = doc();
     let before = d.project().clone();
-    let mut bad = d.project().folders[0].cues[0].clone();
+    let mut bad = d.project().folders[0].cue_defs[0].clone();
     bad.address = "no-slash".into();
     assert!(matches!(
-        d.edit("bad", Command::SetCue { cue: bad }),
+        d.edit("bad", Command::SetCueDef { cue: bad }),
         Err(ProjectError::Invalid(_))
     ));
     assert_eq!(d.project(), &before);
@@ -372,7 +430,7 @@ fn edits_that_break_the_rules_are_rejected_with_the_reason() {
     let uid = p.folders[0].uid;
     let lane = p.folders[0].lanes[0].id;
     let audio_lane = p.folders[0].lanes[1].id;
-    let cue = p.folders[0].cues[0].clone();
+    let cue = p.folders[0].placements[0].clone();
 
     let mut c = cue.clone();
     c.start = ms(-1);
@@ -380,23 +438,33 @@ fn edits_that_break_the_rules_are_rejected_with_the_reason() {
     on_audio.lane = audio_lane;
     let mut ghost_lane = cue.clone();
     ghost_lane.lane = LaneId(999);
-    let mut empty_curve = p.folders[0].cues[2].clone();
+    let mut empty_curve = p.folders[0].cue_defs[2].clone();
     empty_curve.mode = CueMode::Float {
         keys: vec![],
         interp: Interp::Linear,
     };
-    let mut chase_wrong = cue.clone();
+    let mut chase_wrong = p.folders[0].cue_defs[0].clone();
     chase_wrong.address = "/composition/layers/2/video/opacity".into();
-    let mut unknown_out = cue.clone();
+    let mut unknown_out = p.folders[0].cue_defs[0].clone();
     unknown_out.target = CueTarget::Only(vec!["nope".into()]);
 
     for (what, command) in [
-        ("negative start", Command::SetCue { cue: c }),
-        ("cue on audio lane", Command::SetCue { cue: on_audio }),
-        ("unknown lane", Command::SetCue { cue: ghost_lane }),
-        ("empty curve", Command::SetCue { cue: empty_curve }),
-        ("chase on opacity", Command::SetCue { cue: chase_wrong }),
-        ("unknown output", Command::SetCue { cue: unknown_out }),
+        ("negative start", Command::SetPlacement { placement: c }),
+        (
+            "cue on audio lane",
+            Command::SetPlacement {
+                placement: on_audio,
+            },
+        ),
+        (
+            "unknown lane",
+            Command::SetPlacement {
+                placement: ghost_lane,
+            },
+        ),
+        ("empty curve", Command::SetCueDef { cue: empty_curve }),
+        ("chase on opacity", Command::SetCueDef { cue: chase_wrong }),
+        ("unknown output", Command::SetCueDef { cue: unknown_out }),
     ] {
         let before = p.clone();
         let error = apply(&mut p, command).unwrap_err();
@@ -411,12 +479,18 @@ fn duplicate_ids_and_folder_names_are_rejected() {
     let mut p = sample();
     let uid = p.folders[0].uid;
     let lane = p.folders[0].lanes[0].id;
-    let existing = p.folders[0].cues[0].clone();
+    let existing = p.folders[0].cue_defs[0].clone();
 
-    let dup = Cue { ..existing.clone() };
     let before = p.clone();
     assert!(matches!(
-        apply(&mut p, Command::InsertCue { folder: uid, at: 0, cue: dup }),
+        apply(
+            &mut p,
+            Command::InsertCueDef {
+                folder: uid,
+                at: 0,
+                cue: existing
+            }
+        ),
         Err(ProjectError::Rejected(m)) if m.contains("already in use")
     ));
     assert_eq!(p, before);
@@ -449,14 +523,32 @@ fn positions_past_the_end_are_rejected() {
     let mut p = sample();
     let uid = p.folders[0].uid;
     let lane = p.folders[0].lanes[0].id;
-    let cue = Cue::trigger(CueId(p.next_id), lane, ms(1), "/a");
+    let cue = CueDef::trigger(CueId(p.next_id), "/a");
     assert!(matches!(
         apply(
             &mut p,
-            Command::InsertCue {
+            Command::InsertCueDef {
                 folder: uid,
                 at: 99,
                 cue
+            }
+        ),
+        Err(ProjectError::Rejected(_))
+    ));
+    let at = CuePlacement::new(
+        PlacementId(p.next_id + 1),
+        CueId(p.next_id),
+        lane,
+        ms(1),
+        ms(10),
+    );
+    assert!(matches!(
+        apply(
+            &mut p,
+            Command::InsertPlacement {
+                folder: uid,
+                at: 99,
+                placement: at
             }
         ),
         Err(ProjectError::Rejected(_))
@@ -468,12 +560,33 @@ fn positions_past_the_end_are_rejected() {
 }
 
 #[test]
-fn a_used_asset_cannot_be_removed_and_a_malformed_one_cannot_be_added() {
+fn removing_a_used_asset_also_removes_its_clips_and_undo_restores_both() {
     let mut p = sample();
-    assert!(matches!(
-        apply(&mut p, Command::RemoveAsset { asset: AssetId(SHA_A.into()) }),
-        Err(ProjectError::Rejected(m)) if m.contains("still used")
-    ));
+    let before = p.clone();
+    // Deleting a file deletes every clip of it, in every song: a clip naming a missing file
+    // would leave the project invalid, and the UI confirms this before sending the command.
+    let undo = apply(
+        &mut p,
+        Command::RemoveAsset {
+            asset: AssetId(SHA_A.into()),
+        },
+    )
+    .unwrap();
+    assert!(p.assets.is_empty());
+    assert!(
+        p.folders.iter().all(|f| f.audio_clips.is_empty()),
+        "every clip using the file went with it"
+    );
+    assert!(validate(&p).is_ok(), "{}", validate(&p));
+
+    // The file and its clips come back as one step.
+    apply(&mut p, undo).unwrap();
+    assert_eq!(&p, &before, "one undo restores the file and its clips");
+}
+
+#[test]
+fn a_malformed_or_duplicate_asset_cannot_be_added() {
+    let mut p = sample();
     let bad = Asset {
         id: AssetId("short".into()),
         name: "x".into(),
@@ -530,9 +643,9 @@ fn a_problem_elsewhere_does_not_block_an_unrelated_edit() {
     let uid = p.folders[0].uid;
     // Break something unrelated to cue edits: an output.
     p.outputs[0].port = 0;
-    let mut cue = p.folders[0].cues[0].clone();
+    let mut cue = p.folders[0].cue_defs[0].clone();
     cue.name = "Renamed".into();
-    assert!(apply(&mut p, Command::SetCue { cue }).is_ok());
+    assert!(apply(&mut p, Command::SetCueDef { cue }).is_ok());
     let _ = uid;
 }
 
@@ -541,13 +654,17 @@ fn a_problem_elsewhere_does_not_block_an_unrelated_edit() {
 #[test]
 fn a_batch_is_one_undo_step() {
     let mut d = doc();
-    let ids: Vec<CueId> = d.project().folders[0].cues.iter().map(|c| c.id).collect();
+    let ids: Vec<PlacementId> = d.project().folders[0]
+        .placements
+        .iter()
+        .map(|c| c.id)
+        .collect();
     let before = d.project().clone();
-    let moved = shift_cues(d.project(), &ids, ms(250));
+    let moved = shift_placements(d.project(), &ids, ms(250));
     assert!(matches!(moved, Command::Batch(_)));
     d.edit("Move 3 cues", moved).unwrap();
     assert_eq!(d.undo_depth(), 1);
-    assert_eq!(d.project().folders[0].cues[0].start, ms(1250));
+    assert_eq!(d.project().folders[0].placements[0].start, ms(1250));
     d.undo().unwrap();
     assert_eq!(d.project(), &before);
 }
@@ -556,13 +673,13 @@ fn a_batch_is_one_undo_step() {
 fn a_failing_batch_applies_nothing() {
     let mut d = doc();
     let before = d.project().clone();
-    let mut good = d.project().folders[0].cues[0].clone();
-    good.name = "changed".into();
-    let mut bad = d.project().folders[0].cues[1].clone();
+    let mut good = d.project().folders[0].placements[0].clone();
+    good.start = ms(4321);
+    let mut bad = d.project().folders[0].placements[1].clone();
     bad.start = ms(-1);
     let batch = Command::Batch(vec![
-        Command::SetCue { cue: good },
-        Command::SetCue { cue: bad },
+        Command::SetPlacement { placement: good },
+        Command::SetPlacement { placement: bad },
     ]);
     assert!(d.edit("both", batch).is_err());
     assert_eq!(d.project(), &before, "the first edit was rolled back");
@@ -572,15 +689,15 @@ fn a_failing_batch_applies_nothing() {
 #[test]
 fn shifting_left_clamps_at_zero_and_skips_unchanged() {
     let p = sample();
-    let ids: Vec<CueId> = p.folders[0].cues.iter().map(|c| c.id).collect();
-    let cmd = shift_cues(&p, &ids, ms(-5000));
+    let ids: Vec<PlacementId> = p.folders[0].placements.iter().map(|c| c.id).collect();
+    let cmd = shift_placements(&p, &ids, ms(-5000));
     let mut q = p.clone();
     apply(&mut q, cmd).unwrap();
-    let starts: Vec<_> = q.folders[0].cues.iter().map(|c| c.start).collect();
+    let starts: Vec<_> = q.folders[0].placements.iter().map(|c| c.start).collect();
     assert_eq!(starts, [ShowTime::ZERO, ms(1000), ms(3000)]);
-    assert!(shift_cues(&p, &ids, ShowTime::ZERO).is_noop());
-    assert!(shift_cues(&p, &[CueId(999)], ms(5)).is_noop());
-    assert!(shift_cues(&p, &[], ms(5)).is_noop());
+    assert!(shift_placements(&p, &ids, ShowTime::ZERO).is_noop());
+    assert!(shift_placements(&p, &[PlacementId(999)], ms(5)).is_noop());
+    assert!(shift_placements(&p, &[], ms(5)).is_noop());
 }
 
 #[test]
@@ -588,7 +705,9 @@ fn batch_helpers() {
     assert!(Command::batch(vec![]).is_noop());
     assert!(matches!(Command::batch(vec![Command::Noop]), Command::Noop));
     assert!(Command::Batch(vec![Command::Noop, Command::Noop]).is_noop());
-    assert!(!Command::Batch(vec![Command::Noop, Command::RemoveCue { cue: CueId(1) }]).is_noop());
+    assert!(
+        !Command::Batch(vec![Command::Noop, Command::RemoveCueDef { cue: CueId(1) }]).is_noop()
+    );
     let mut p = sample();
     let before = p.clone();
     assert_eq!(apply(&mut p, Command::Noop).unwrap(), Command::Noop);
@@ -604,16 +723,17 @@ fn batch_helpers() {
 fn a_drag_of_many_small_moves_is_one_undo_step() {
     let mut d = doc();
     let before = d.project().clone();
-    let cue_id = d.project().folders[0].cues[0].id;
+    let cue_id = d.project().folders[0].placements[0].id;
     d.begin_gesture("Move cue");
     assert!(d.in_gesture());
     for i in 1..=100 {
-        let mut c = d.project().cue(cue_id).unwrap().clone();
+        let mut c = d.project().placement(cue_id).unwrap().clone();
         c.start = ms(1000 + i * 10);
-        d.edit("ignored label", Command::SetCue { cue: c }).unwrap();
+        d.edit("ignored label", Command::SetPlacement { placement: c })
+            .unwrap();
     }
     assert_eq!(
-        d.project().cue(cue_id).unwrap().start,
+        d.project().placement(cue_id).unwrap().start,
         ms(2000),
         "the screen follows the drag"
     );
@@ -625,19 +745,19 @@ fn a_drag_of_many_small_moves_is_one_undo_step() {
     d.undo().unwrap();
     assert_eq!(d.project(), &before);
     d.redo().unwrap();
-    assert_eq!(d.project().cue(cue_id).unwrap().start, ms(2000));
+    assert_eq!(d.project().placement(cue_id).unwrap().start, ms(2000));
 }
 
 #[test]
 fn cancelling_a_drag_puts_everything_back() {
     let mut d = doc();
     let before = d.project().clone();
-    let cue_id = d.project().folders[0].cues[0].id;
+    let cue_id = d.project().folders[0].placements[0].id;
     d.begin_gesture("Move");
     for i in 1..=10 {
-        let mut c = d.project().cue(cue_id).unwrap().clone();
+        let mut c = d.project().placement(cue_id).unwrap().clone();
         c.start = ms(1000 + i * 100);
-        d.edit("m", Command::SetCue { cue: c }).unwrap();
+        d.edit("m", Command::SetPlacement { placement: c }).unwrap();
     }
     d.cancel_gesture();
     assert!(!d.in_gesture());
@@ -659,13 +779,21 @@ fn an_empty_gesture_leaves_no_step() {
 fn a_gesture_that_ends_with_a_rejected_edit_still_undoes_cleanly() {
     let mut d = doc();
     let before = d.project().clone();
-    let cue_id = d.project().folders[0].cues[0].id;
+    let cue_id = d.project().folders[0].placements[0].id;
     d.begin_gesture("Move");
-    let mut c = d.project().cue(cue_id).unwrap().clone();
+    let mut c = d.project().placement(cue_id).unwrap().clone();
     c.start = ms(5000);
-    d.edit("ok", Command::SetCue { cue: c.clone() }).unwrap();
+    d.edit(
+        "ok",
+        Command::SetPlacement {
+            placement: c.clone(),
+        },
+    )
+    .unwrap();
     c.start = ms(-1);
-    assert!(d.edit("bad", Command::SetCue { cue: c }).is_err());
+    assert!(d
+        .edit("bad", Command::SetPlacement { placement: c })
+        .is_err());
     d.end_gesture();
     d.undo().unwrap();
     assert_eq!(d.project(), &before);
@@ -739,14 +867,24 @@ fn ids_are_never_reused_after_undo() {
     let mut d = doc();
     let uid = first_folder(&d);
     let lane = d.project().folders[0].lanes[0].id;
-    let a = Cue::trigger(CueId(d.project().next_id), lane, ms(1), "/a");
+    let a = CueDef::trigger(CueId(d.project().next_id), "/a");
     let a_id = a.id;
     d.edit(
         "a",
-        Command::InsertCue {
+        Command::InsertCueDef {
             folder: uid,
             at: 0,
             cue: a,
+        },
+    )
+    .unwrap();
+    let at = CuePlacement::new(PlacementId(d.project().next_id), a_id, lane, ms(1), ms(10));
+    d.edit(
+        "p",
+        Command::InsertPlacement {
+            folder: uid,
+            at: 0,
+            placement: at,
         },
     )
     .unwrap();
@@ -761,22 +899,14 @@ fn the_validator_is_happy_after_every_edit_in_a_long_sequence() {
     let uid = first_folder(&d);
     let lane = d.project().folders[0].lanes[0].id;
     for i in 0..200u64 {
-        let id = CueId(d.project().next_id);
-        let cue = Cue::trigger(
-            id,
+        let cue = LegacyCue::trigger(
+            CueId(d.project().next_id),
             lane,
             ms(i as i64 * 7),
             format!("/composition/layers/1/clips/{}/connect", i % 9 + 1),
         );
-        d.edit(
-            "add",
-            Command::InsertCue {
-                folder: uid,
-                at: (i as usize) % 4,
-                cue,
-            },
-        )
-        .unwrap();
+        let cmd = insert_cue(d.project(), uid, (i as usize) % 4, &cue);
+        d.edit("add", cmd).unwrap();
         assert!(validate(d.project()).is_ok());
     }
     for _ in 0..200 {
@@ -839,25 +969,26 @@ proptest! {
                     let lane = d.project().folders[0].lanes.iter().find(|l| l.kind != LaneKind::Audio).map(|l| l.id);
                     lane.map(|lane| {
                         let id = CueId(d.project().next_id);
-                        let cue = Cue::trigger(id, lane, ms(*t), format!("/composition/layers/1/clips/{}/connect", a + 1));
-                        let at = d.project().folders[0].cues.len() / 2;
-                        d.edit("add", Command::InsertCue { folder: uid, at, cue }).is_ok()
+                        let cue = LegacyCue::trigger(id, lane, ms(*t), format!("/composition/layers/1/clips/{}/connect", a + 1));
+                        let at = d.project().folders[0].cue_defs.len() / 2;
+                        let cmd = insert_cue(d.project(), uid, at, &cue);
+                        d.edit("add", cmd).is_ok()
                     }).unwrap_or(false)
                 }
-                Op::Remove(i) => pick_cue(&d, *i).map(|id| d.edit("remove", Command::RemoveCue { cue: id }).is_ok()).unwrap_or(false),
-                Op::Move(i, delta) => pick_cue(&d, *i).and_then(|id| {
-                    let cmd = shift_cues(d.project(), &[id], ms(*delta));
+                Op::Remove(i) => pick_cue(&d, *i).map(|id| d.edit("remove", Command::RemoveCueDef { cue: id }).is_ok()).unwrap_or(false),
+                Op::Move(i, delta) => pick_placement(&d, *i).and_then(|id| {
+                    let cmd = shift_placements(d.project(), &[id], ms(*delta));
                     if cmd.is_noop() { None } else { Some(d.edit("move", cmd).is_ok()) }
                 }).unwrap_or(false),
                 Op::Rename(i) => pick_cue(&d, *i).map(|id| {
                     let mut c = d.project().cue(id).unwrap().clone();
                     c.name.push('x');
-                    d.edit("rename", Command::SetCue { cue: c }).is_ok()
+                    d.edit("rename", Command::SetCueDef { cue: c }).is_ok()
                 }).unwrap_or(false),
-                Op::Mute(i) => pick_cue(&d, *i).map(|id| {
-                    let mut c = d.project().cue(id).unwrap().clone();
+                Op::Mute(i) => pick_placement(&d, *i).map(|id| {
+                    let mut c = d.project().placement(id).unwrap().clone();
                     c.muted = !c.muted;
-                    d.edit("mute", Command::SetCue { cue: c }).is_ok()
+                    d.edit("mute", Command::SetPlacement { placement: c }).is_ok()
                 }).unwrap_or(false),
                 Op::AddLane => {
                     let id = LaneId(d.project().next_id);
@@ -877,8 +1008,8 @@ proptest! {
                     d.edit("settings", Command::SetSettings { settings: s }).is_ok()
                 }
                 Op::Batch(delta) => {
-                    let ids: Vec<CueId> = d.project().folders[0].cues.iter().map(|c| c.id).collect();
-                    let cmd = shift_cues(d.project(), &ids, ms(*delta));
+                    let ids: Vec<PlacementId> = d.project().folders[0].placements.iter().map(|c| c.id).collect();
+                    let cmd = shift_placements(d.project(), &ids, ms(*delta));
                     if cmd.is_noop() { false } else { d.edit("batch", cmd).is_ok() }
                 }
                 Op::Undo => {
@@ -916,7 +1047,7 @@ proptest! {
 }
 
 fn pick_cue(d: &Document, i: usize) -> Option<CueId> {
-    let cues = &d.project().folders[0].cues;
+    let cues = &d.project().folders[0].cue_defs;
     if cues.is_empty() {
         None
     } else {
@@ -924,12 +1055,21 @@ fn pick_cue(d: &Document, i: usize) -> Option<CueId> {
     }
 }
 
+fn pick_placement(d: &Document, i: usize) -> Option<PlacementId> {
+    let at = &d.project().folders[0].placements;
+    if at.is_empty() {
+        None
+    } else {
+        Some(at[i % at.len()].id)
+    }
+}
+
 #[test]
 fn the_cue_args_survive_an_undo_of_a_removal() {
     let mut d = doc();
-    let id = d.project().folders[0].cues[1].id;
+    let id = d.project().folders[0].cue_defs[1].id;
     let before = d.project().cue(id).unwrap().clone();
-    d.edit("rm", Command::RemoveCue { cue: id }).unwrap();
+    d.edit("rm", Command::RemoveCueDef { cue: id }).unwrap();
     d.undo().unwrap();
     assert_eq!(d.project().cue(id).unwrap(), &before);
     assert!(matches!(&before.mode, CueMode::Piano { on, .. } if on == &[Arg::Int(1)]));
@@ -944,7 +1084,7 @@ fn every_rejected_edit_rolls_back_completely() {
     let uid = base.folders[0].uid;
     let video = base.folders[0].lanes[0].id;
     let audio = base.folders[0].lanes[1].id;
-    let cue0 = base.folders[0].cues[0].clone();
+    let cue0 = base.folders[0].cue_defs[0].clone();
     let clip0 = base.folders[0].audio_clips[0].clone();
 
     let mut bad_color_folder = base.folders[0].meta();
@@ -967,12 +1107,19 @@ fn every_rejected_edit_rolls_back_completely() {
         .lanes
         .push(Lane::new(LaneId(cue0.id.0), "L", LaneKind::Video));
     let mut orphan = Folder::new(FolderUid(base.next_id), "NEW_3", "New");
-    orphan.cues.push(Cue::trigger(
-        CueId(base.next_id + 1),
-        LaneId(9999),
-        ms(0),
-        "/a",
-    ));
+    {
+        // A placement on a lane the folder does not have: the definition is fine, the
+        // placement is not, which is exactly the case that must be refused.
+        let def = CueDef::trigger(CueId(base.next_id + 1), "/a");
+        orphan.cue_defs.push(def);
+        orphan.placements.push(CuePlacement::new(
+            PlacementId(base.next_id + 2),
+            CueId(base.next_id + 1),
+            LaneId(9999),
+            ms(0),
+            ms(1000),
+        ));
+    }
     let mut colorless = Folder::new(FolderUid(base.next_id), "NEW_4", "New");
     colorless.color = "red".into();
 
@@ -990,8 +1137,14 @@ fn every_rejected_edit_rolls_back_completely() {
         lane: video,
         ..clip0.clone()
     };
-    let new_cue_bad = Cue::trigger(CueId(base.next_id), video, ms(-5), "/a");
-    let new_cue_noaddr = Cue::trigger(CueId(base.next_id), video, ms(5), "bad");
+    let new_cue_bad = CuePlacement::new(
+        PlacementId(base.next_id + 3),
+        cue0.id,
+        video,
+        ms(-5),
+        ms(1000),
+    );
+    let new_cue_noaddr = CueDef::trigger(CueId(base.next_id), "bad");
     let mut cue_dup_id = cue0.clone();
     cue_dup_id.name = "dup".into();
 
@@ -1067,16 +1220,16 @@ fn every_rejected_edit_rolls_back_completely() {
             },
         ),
         (
-            "new cue starting before 0",
-            Command::InsertCue {
+            "new placement starting before 0",
+            Command::InsertPlacement {
                 folder: uid,
                 at: 0,
-                cue: new_cue_bad,
+                placement: new_cue_bad,
             },
         ),
         (
             "new cue with bad address",
-            Command::InsertCue {
+            Command::InsertCueDef {
                 folder: uid,
                 at: 0,
                 cue: new_cue_noaddr,
@@ -1084,7 +1237,7 @@ fn every_rejected_edit_rolls_back_completely() {
         ),
         (
             "cue id reused",
-            Command::InsertCue {
+            Command::InsertCueDef {
                 folder: uid,
                 at: 0,
                 cue: cue_dup_id,
@@ -1170,8 +1323,14 @@ fn every_rejected_edit_rolls_back_completely() {
         ),
         (
             "set unknown cue",
-            Command::SetCue {
-                cue: Cue::trigger(CueId(9999), video, ms(0), "/a"),
+            Command::SetCueDef {
+                cue: CueDef::trigger(CueId(9999), "/a"),
+            },
+        ),
+        (
+            "set unknown placement",
+            Command::SetPlacement {
+                placement: CuePlacement::new(PlacementId(9999), cue0.id, video, ms(0), ms(1)),
             },
         ),
         (
@@ -1185,10 +1344,10 @@ fn every_rejected_edit_rolls_back_completely() {
         ),
         (
             "insert into unknown folder",
-            Command::InsertCue {
+            Command::InsertCueDef {
                 folder: FolderUid(9999),
                 at: 0,
-                cue: Cue::trigger(CueId(base.next_id), video, ms(0), "/a"),
+                cue: CueDef::trigger(CueId(base.next_id), "/a"),
             },
         ),
     ];
@@ -1222,13 +1381,24 @@ fn a_batch_with_a_late_failure_rolls_back_every_kind_of_earlier_step() {
             at: 0,
             lane: Lane::new(LaneId(base.next_id), "New", LaneKind::Note),
         },
-        Command::InsertCue {
+        Command::InsertCueDef {
             folder: uid,
             at: 0,
-            cue: Cue::trigger(CueId(base.next_id + 1), video, ms(5), "/a"),
+            cue: CueDef::trigger(CueId(base.next_id + 1), "/a"),
         },
-        Command::RemoveCue {
-            cue: base.folders[0].cues[0].id,
+        Command::InsertPlacement {
+            folder: uid,
+            at: 0,
+            placement: CuePlacement::new(
+                PlacementId(base.next_id + 2),
+                CueId(base.next_id + 1),
+                video,
+                ms(5),
+                ms(1000),
+            ),
+        },
+        Command::RemoveCueDef {
+            cue: base.folders[0].cue_defs[0].id,
         },
         Command::RemoveLane {
             folder: uid,
@@ -1241,7 +1411,7 @@ fn a_batch_with_a_late_failure_rolls_back_every_kind_of_earlier_step() {
                 ..base.folders[0].meta()
             },
         },
-        Command::RemoveCue { cue: CueId(9999) }, // fails
+        Command::RemoveCueDef { cue: CueId(9999) }, // fails
     ]);
     assert!(apply(&mut p, batch).is_err());
     assert_eq!(p, base, "including the id counter");
@@ -1273,20 +1443,38 @@ fn undo_that_cannot_apply_keeps_its_step_so_the_user_can_retry() {
     let mut d = doc();
     let lane = d.project().folders[0].lanes[0].id;
     let uid = first_folder(&d);
-    let cue = Cue::trigger(CueId(d.project().next_id), lane, ms(5), "/a");
+    let cue = CueDef::trigger(CueId(d.project().next_id), "/a");
     let cue_id = cue.id;
     d.edit(
         "add",
-        Command::InsertCue {
+        Command::InsertCueDef {
             folder: uid,
             at: 0,
             cue,
         },
     )
     .unwrap();
-    // Replace the project with one that lacks the cue; the undo (RemoveCue) now fails.
+    let at = CuePlacement::new(
+        PlacementId(d.project().next_id),
+        cue_id,
+        lane,
+        ms(5),
+        ms(10),
+    );
+    d.edit(
+        "add placement",
+        Command::InsertPlacement {
+            folder: uid,
+            at: 0,
+            placement: at,
+        },
+    )
+    .unwrap();
+    // Replace the project with one that lacks the placement; the undo now fails.
     let mut other = d.project().clone();
-    other.folders[0].cues.retain(|c| c.id != cue_id);
+    let at_id = d.project().folders[0].placements[0].id;
+    other.folders[0].placements.retain(|p| p.id != at_id);
+    let _ = cue_id;
     let revision_before = d.revision();
     let mut broken = d.clone();
     broken.replace_project_keeping_history_for_test(other);
@@ -1311,9 +1499,9 @@ fn problems_in_other_folders_do_not_block_edits_in_this_one() {
     .unwrap();
     // Break the second folder directly, then edit the first.
     p.folders[1].color = "broken".into();
-    let mut cue = p.folders[0].cues[0].clone();
+    let mut cue = p.folders[0].cue_defs[0].clone();
     cue.name = "ok".into();
-    assert!(apply(&mut p, Command::SetCue { cue }).is_ok());
+    assert!(apply(&mut p, Command::SetCueDef { cue }).is_ok());
 }
 
 #[test]

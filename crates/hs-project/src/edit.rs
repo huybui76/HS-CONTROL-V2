@@ -9,8 +9,8 @@
 //! untouched. Batches are all-or-nothing.
 
 use hs_model::{
-    validate, Asset, AssetId, AudioClip, ClipId, Cue, CueId, Folder, FolderMeta, FolderUid, Lane,
-    LaneId, Marker, MarkerId, Project, Settings,
+    validate, Asset, AssetId, AudioClip, ClipId, CueDef, CueId, CuePlacement, Folder, FolderMeta,
+    FolderUid, Lane, LaneId, Marker, MarkerId, PlacementId, Project, Settings,
 };
 use hs_timecode::ShowTime;
 
@@ -54,18 +54,32 @@ pub enum Command {
         lane: Lane,
     },
 
-    // Cues.
-    InsertCue {
+    // Cue definitions.
+    InsertCueDef {
         folder: FolderUid,
         at: Index,
-        cue: Cue,
+        cue: CueDef,
     },
-    RemoveCue {
+    /// Removes the definition *and every placement of it*, in every folder.
+    RemoveCueDef {
         cue: CueId,
     },
-    /// Replace a cue (keeping its id and folder). Used for every kind of cue edit.
-    SetCue {
-        cue: Cue,
+    /// Replace a definition (keeping its id and folder). Every placement follows.
+    SetCueDef {
+        cue: CueDef,
+    },
+
+    // Cue placements: where a definition sits, how long it lasts.
+    InsertPlacement {
+        folder: FolderUid,
+        at: Index,
+        placement: CuePlacement,
+    },
+    RemovePlacement {
+        placement: PlacementId,
+    },
+    SetPlacement {
+        placement: CuePlacement,
     },
 
     // Audio clips and markers.
@@ -179,7 +193,8 @@ fn id_in_use(p: &Project, id: u64) -> bool {
     p.folders.iter().any(|f| {
         f.uid.0 == id
             || f.lanes.iter().any(|l| l.id.0 == id)
-            || f.cues.iter().any(|c| c.id.0 == id)
+            || f.cue_defs.iter().any(|c| c.id.0 == id)
+            || f.placements.iter().any(|c| c.id.0 == id)
             || f.audio_clips.iter().any(|c| c.id.0 == id)
             || f.markers.iter().any(|m| m.id.0 == id)
     })
@@ -227,18 +242,18 @@ fn problem_concerns(p: &Project, uid: FolderUid, problem: &hs_model::Problem) ->
     let Some(folder) = p.folder(uid) else {
         return true;
     };
-    let cue_here = |id: &CueId| folder.cues.iter().any(|c| &c.id == id);
+    let cue_here = |id: &CueId| folder.cue_defs.iter().any(|c| &c.id == id);
+    let at_here = |id: &PlacementId| folder.placements.iter().any(|c| &c.id == id);
     let clip_here = |id: &ClipId| folder.audio_clips.iter().any(|c| &c.id == id);
     match problem {
         P::UnknownLane { lane, .. } | P::WrongLaneKind { lane, .. } => {
             folder.lane(*lane).is_some()
-                || folder.cues.iter().any(|c| c.lane == *lane)
+                || folder.placements.iter().any(|c| c.lane == *lane)
                 || folder.audio_clips.iter().any(|c| c.lane == *lane)
         }
-        P::NegativeStart(c)
-        | P::NegativeDuration(c)
-        | P::EndOverflow(c)
-        | P::EmptyCurve(c)
+        P::NegativeStart(at) | P::NegativeDuration(at) | P::EndOverflow(at) => at_here(at),
+        P::UnknownCueDef { placement, .. } => at_here(placement),
+        P::EmptyCurve(c)
         | P::EmptyTarget(c)
         | P::ChaseNeedsClipConnect(c)
         | P::ChaseDuration(c) => cue_here(c),
@@ -250,7 +265,7 @@ fn problem_concerns(p: &Project, uid: FolderUid, problem: &hs_model::Problem) ->
         P::BadColor { owner, .. } => {
             owner == &format!("folder {}", uid.0)
                 || folder
-                    .cues
+                    .cue_defs
                     .iter()
                     .any(|c| owner == &format!("cue {}", c.id.0))
         }
@@ -371,13 +386,19 @@ fn apply_one(p: &mut Project, command: Command) -> Result<Command, ProjectError>
                 lane: removed,
             }];
 
-            let (taken_cues, kept_cues): (Vec<_>, Vec<_>) = std::mem::take(&mut f.cues)
+            // The lane's placements go with it. The cue *definitions* stay: a definition is
+            // owned by the song, not by a lane, and may still be placed elsewhere.
+            let (taken_cues, kept_cues): (Vec<_>, Vec<_>) = std::mem::take(&mut f.placements)
                 .into_iter()
                 .enumerate()
                 .partition(|(_, c)| c.lane == lane);
-            f.cues = kept_cues.into_iter().map(|(_, c)| c).collect();
-            for (at, cue) in taken_cues {
-                undo.push(Command::InsertCue { folder, at, cue });
+            f.placements = kept_cues.into_iter().map(|(_, c)| c).collect();
+            for (at, placement) in taken_cues {
+                undo.push(Command::InsertPlacement {
+                    folder,
+                    at,
+                    placement,
+                });
             }
 
             let (taken_clips, kept_clips): (Vec<_>, Vec<_>) = std::mem::take(&mut f.audio_clips)
@@ -398,7 +419,7 @@ fn apply_one(p: &mut Project, command: Command) -> Result<Command, ProjectError>
                 .find(|l| l.id == lane.id)
                 .ok_or_else(|| not_found(lane.id.0))?;
             if slot.kind != lane.kind
-                && (f.cues.iter().any(|c| c.lane == lane.id)
+                && (f.placements.iter().any(|c| c.lane == lane.id)
                     || f.audio_clips.iter().any(|c| c.lane == lane.id))
             {
                 return Err(rejected("a lane that holds items cannot change its kind"));
@@ -415,52 +436,135 @@ fn apply_one(p: &mut Project, command: Command) -> Result<Command, ProjectError>
             })
         }
 
-        // ------------------------------------------------------------- cues
-        Command::InsertCue { folder, at, cue } => {
-            let len = folder_mut(p, folder)?.cues.len();
+        // -------------------------------------------------- cue definitions
+        Command::InsertCueDef { folder, at, cue } => {
+            let len = folder_mut(p, folder)?.cue_defs.len();
             check_index(at, len)?;
             claim_id(p, cue.id.0)?;
             let id = cue.id;
-            folder_mut(p, folder)?.cues.insert(at, cue);
+            folder_mut(p, folder)?.cue_defs.insert(at, cue);
             if let Err(e) = check_folder_valid(p, folder) {
-                folder_mut(p, folder)?.cues.remove(at);
+                folder_mut(p, folder)?.cue_defs.remove(at);
                 return Err(e);
             }
-            Ok(Command::RemoveCue { cue: id })
+            Ok(Command::RemoveCueDef { cue: id })
         }
-        Command::RemoveCue { cue } => {
+        Command::RemoveCueDef { cue } => {
+            // A definition is removed together with every placement of it, in every folder:
+            // a placement that named it would otherwise be left dangling. Both halves are
+            // captured so undo restores the exact arrangement.
+            let mut undo = Vec::new();
             for f in &mut p.folders {
-                if let Some(at) = f.cues.iter().position(|c| c.id == cue) {
-                    let removed = f.cues.remove(at);
-                    return Ok(Command::InsertCue {
-                        folder: f.uid,
+                let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut f.placements)
+                    .into_iter()
+                    .enumerate()
+                    .partition(|(_, at)| at.cue == cue);
+                let uid = f.uid;
+                f.placements = kept.into_iter().map(|(_, at)| at).collect();
+                for (at, placement) in taken {
+                    undo.push(Command::InsertPlacement {
+                        folder: uid,
                         at,
-                        cue: removed,
+                        placement,
                     });
+                }
+            }
+            for f in &mut p.folders {
+                if let Some(at) = f.cue_defs.iter().position(|c| c.id == cue) {
+                    let removed = f.cue_defs.remove(at);
+                    let uid = f.uid;
+                    // Insert this FIRST so undo puts the definition back before the
+                    // placements that name it: a placement checked against a missing
+                    // definition would be refused.
+                    undo.insert(
+                        0,
+                        Command::InsertCueDef {
+                            folder: uid,
+                            at,
+                            cue: removed,
+                        },
+                    );
+                    return Ok(Command::batch(undo));
                 }
             }
             Err(not_found(cue.0))
         }
-        Command::SetCue { cue } => {
+        Command::SetCueDef { cue } => {
             let uid = p
                 .find_cue(cue.id)
                 .map(|(f, _)| f.uid)
                 .ok_or_else(|| not_found(cue.id.0))?;
             let f = folder_mut(p, uid)?;
             let slot = f
-                .cues
+                .cue_defs
                 .iter_mut()
                 .find(|c| c.id == cue.id)
                 .ok_or_else(|| not_found(cue.id.0))?;
             let before = std::mem::replace(slot, cue);
             let id = before.id;
             if let Err(e) = check_folder_valid(p, uid) {
-                if let Some(slot) = folder_mut(p, uid)?.cues.iter_mut().find(|c| c.id == id) {
+                if let Some(slot) = folder_mut(p, uid)?.cue_defs.iter_mut().find(|c| c.id == id) {
                     *slot = before;
                 }
                 return Err(e);
             }
-            Ok(Command::SetCue { cue: before })
+            Ok(Command::SetCueDef { cue: before })
+        }
+
+        // ---------------------------------------------------- cue placements
+        Command::InsertPlacement {
+            folder,
+            at,
+            placement,
+        } => {
+            let len = folder_mut(p, folder)?.placements.len();
+            check_index(at, len)?;
+            claim_id(p, placement.id.0)?;
+            let id = placement.id;
+            folder_mut(p, folder)?.placements.insert(at, placement);
+            if let Err(e) = check_folder_valid(p, folder) {
+                folder_mut(p, folder)?.placements.remove(at);
+                return Err(e);
+            }
+            Ok(Command::RemovePlacement { placement: id })
+        }
+        Command::RemovePlacement { placement } => {
+            for f in &mut p.folders {
+                if let Some(at) = f.placements.iter().position(|c| c.id == placement) {
+                    let removed = f.placements.remove(at);
+                    return Ok(Command::InsertPlacement {
+                        folder: f.uid,
+                        at,
+                        placement: removed,
+                    });
+                }
+            }
+            Err(not_found(placement.0))
+        }
+        Command::SetPlacement { placement } => {
+            let uid = p
+                .find_placement(placement.id)
+                .map(|(f, _)| f.uid)
+                .ok_or_else(|| not_found(placement.id.0))?;
+            let f = folder_mut(p, uid)?;
+            let slot = f
+                .placements
+                .iter_mut()
+                .find(|c| c.id == placement.id)
+                .ok_or_else(|| not_found(placement.id.0))?;
+            let before = std::mem::replace(slot, placement);
+            let id = before.id;
+            if let Err(e) = check_folder_valid(p, uid) {
+                if let Some(slot) = folder_mut(p, uid)?
+                    .placements
+                    .iter_mut()
+                    .find(|c| c.id == id)
+                {
+                    *slot = before;
+                }
+                return Err(e);
+            }
+            Ok(Command::SetPlacement { placement: before })
         }
 
         // ------------------------------------------------------ audio clips
@@ -578,19 +682,34 @@ fn apply_one(p: &mut Project, command: Command) -> Result<Command, ProjectError>
             Ok(Command::RemoveAsset { asset: id })
         }
         Command::RemoveAsset { asset } => {
-            if p.folders
-                .iter()
-                .any(|f| f.audio_clips.iter().any(|c| c.asset == asset))
-            {
-                return Err(rejected("this audio file is still used by a clip"));
-            }
+            // Deleting a file deletes every clip using it, in every song: leaving a clip
+            // that names a missing file would be an invalid project. The UI asks for
+            // confirmation before sending this, because it can touch several songs at once.
             let at = p
                 .assets
                 .iter()
                 .position(|a| a.id == asset)
                 .ok_or_else(|| not_found(0))?;
+            let mut undo = Vec::new();
+            for f in &mut p.folders {
+                let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut f.audio_clips)
+                    .into_iter()
+                    .enumerate()
+                    .partition(|(_, c)| c.asset == asset);
+                let uid = f.uid;
+                f.audio_clips = kept.into_iter().map(|(_, c)| c).collect();
+                for (at, clip) in taken {
+                    undo.push(Command::InsertClip {
+                        folder: uid,
+                        at,
+                        clip,
+                    });
+                }
+            }
             let removed = p.assets.remove(at);
-            Ok(Command::AddAsset { asset: removed })
+            // The asset goes back FIRST: the clips that follow name it.
+            undo.insert(0, Command::AddAsset { asset: removed });
+            Ok(Command::batch(undo))
         }
     }
 }
@@ -609,23 +728,47 @@ fn is_settings_problem(p: &hs_model::Problem) -> bool {
 fn folder_ids(f: &Folder) -> Vec<u64> {
     let mut ids = vec![f.uid.0];
     ids.extend(f.lanes.iter().map(|l| l.id.0));
-    ids.extend(f.cues.iter().map(|c| c.id.0));
+    ids.extend(f.cue_defs.iter().map(|c| c.id.0));
+    ids.extend(f.placements.iter().map(|p| p.id.0));
     ids.extend(f.audio_clips.iter().map(|c| c.id.0));
     ids.extend(f.markers.iter().map(|m| m.id.0));
     ids
 }
 
-/// Shift every item of `cues` by `delta`, as a batch of `SetCue`. Items that would start
-/// before 0 are clamped to 0 (so a group moved left keeps its relative order, compressed
-/// at the wall, rather than failing).
+/// Shift every placement of the given definitions by `delta`, as a batch of `SetPlacement`.
+///
+/// Placements that would start before 0 are clamped to 0 (so a group moved left keeps its
+/// relative order, compressed at the wall, rather than failing).
 pub fn shift_cues(project: &Project, ids: &[CueId], delta: ShowTime) -> Command {
     let mut out = Vec::new();
+    for folder in &project.folders {
+        for at in &folder.placements {
+            if !ids.contains(&at.cue) {
+                continue;
+            }
+            let start = (at.start + delta).max(ShowTime::ZERO);
+            if start != at.start {
+                let mut moved = at.clone();
+                moved.start = start;
+                out.push(Command::SetPlacement { placement: moved });
+            }
+        }
+    }
+    Command::batch(out)
+}
+
+/// Shift every placement with the given placement ids by `delta`.
+///
+/// This is the one the timeline uses: an operator selects rows, not definitions.
+pub fn shift_placements(project: &Project, ids: &[PlacementId], delta: ShowTime) -> Command {
+    let mut out = Vec::new();
     for id in ids {
-        if let Some(cue) = project.cue(*id) {
-            let mut moved = cue.clone();
-            moved.start = (cue.start + delta).max(ShowTime::ZERO);
-            if moved.start != cue.start {
-                out.push(Command::SetCue { cue: moved });
+        if let Some(at) = project.placement(*id) {
+            let start = (at.start + delta).max(ShowTime::ZERO);
+            if start != at.start {
+                let mut moved = at.clone();
+                moved.start = start;
+                out.push(Command::SetPlacement { placement: moved });
             }
         }
     }

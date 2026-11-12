@@ -5,11 +5,14 @@ use hs_osc::Arg;
 use hs_timecode::{Fps, ShowTime};
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{AssetId, ClipId, CueId, FolderUid, LaneId, MarkerId};
+use crate::ids::{AssetId, ClipId, CueId, FolderUid, LaneId, MarkerId, PlacementId};
 
 /// Version of the project format written by this build. Bump it, and add a migration step in
 /// `hs-project`, whenever a change would stop an older build from reading the file.
-pub const SCHEMA_VERSION: u32 = 1;
+///
+/// 2: a cue split into a reusable definition (`cue_defs`) and a timed placement
+///    (`placements`), so one cue can sit on the timeline more than once.
+pub const SCHEMA_VERSION: u32 = 2;
 
 pub const DEFAULT_COLOR: &str = "#5ea1ff";
 
@@ -71,19 +74,57 @@ impl Project {
         self.folders.iter_mut().find(|f| f.uid == uid)
     }
 
-    /// The folder holding a cue, and the cue's index in that folder.
+    /// The folder holding a cue *definition*, and the definition's index in that folder.
     pub fn find_cue(&self, id: CueId) -> Option<(&Folder, usize)> {
         self.folders
             .iter()
-            .find_map(|f| f.cues.iter().position(|c| c.id == id).map(|i| (f, i)))
+            .find_map(|f| f.cue_defs.iter().position(|c| c.id == id).map(|i| (f, i)))
     }
 
-    pub fn cue(&self, id: CueId) -> Option<&Cue> {
-        self.find_cue(id).map(|(f, i)| &f.cues[i])
+    pub fn cue(&self, id: CueId) -> Option<&CueDef> {
+        self.find_cue(id).map(|(f, i)| &f.cue_defs[i])
+    }
+
+    pub fn cue_mut(&mut self, id: CueId) -> Option<&mut CueDef> {
+        let (uid, at) = {
+            let (f, i) = self.find_cue(id)?;
+            (f.uid, i)
+        };
+        self.folder_mut(uid)?.cue_defs.get_mut(at)
+    }
+
+    /// The folder holding a placement, and the placement's index in that folder.
+    pub fn find_placement(&self, id: PlacementId) -> Option<(&Folder, usize)> {
+        self.folders
+            .iter()
+            .find_map(|f| f.placements.iter().position(|p| p.id == id).map(|i| (f, i)))
+    }
+
+    pub fn placement(&self, id: PlacementId) -> Option<&CuePlacement> {
+        self.find_placement(id).map(|(f, i)| &f.placements[i])
+    }
+
+    /// Every folder that places this definition, with how many times it does.
+    ///
+    /// A definition lives in one folder (its own song) but other songs may place it too; this
+    /// is what the delete guard needs.
+    pub fn placement_users(&self, cue: CueId) -> Vec<(FolderUid, usize)> {
+        self.folders
+            .iter()
+            .filter_map(|f| {
+                let n = f.use_count(cue);
+                (n > 0).then_some((f.uid, n))
+            })
+            .collect()
+    }
+
+    /// Total number of placements across every folder.
+    pub fn placement_count(&self) -> usize {
+        self.folders.iter().map(|f| f.placements.len()).sum()
     }
 
     pub fn cue_count(&self) -> usize {
-        self.folders.iter().map(|f| f.cues.len()).sum()
+        self.folders.iter().map(|f| f.cue_defs.len()).sum()
     }
 
     /// The largest id used anywhere in the project (0 for an empty one).
@@ -92,7 +133,8 @@ impl Project {
         for f in &self.folders {
             max = max.max(f.uid.0);
             max = max.max(f.lanes.iter().map(|l| l.id.0).max().unwrap_or(0));
-            max = max.max(f.cues.iter().map(|c| c.id.0).max().unwrap_or(0));
+            max = max.max(f.cue_defs.iter().map(|c| c.id.0).max().unwrap_or(0));
+            max = max.max(f.placements.iter().map(|p| p.id.0).max().unwrap_or(0));
             max = max.max(f.audio_clips.iter().map(|c| c.id.0).max().unwrap_or(0));
             max = max.max(f.markers.iter().map(|m| m.id.0).max().unwrap_or(0));
         }
@@ -165,8 +207,12 @@ pub struct Folder {
     pub color: String,
     #[serde(default)]
     pub lanes: Vec<Lane>,
+    /// The cues this song owns, each one reusable any number of times.
     #[serde(default)]
-    pub cues: Vec<Cue>,
+    pub cue_defs: Vec<CueDef>,
+    /// Where the cue definitions sit on this song's timeline. This is what plays.
+    #[serde(default)]
+    pub placements: Vec<CuePlacement>,
     #[serde(default)]
     pub audio_clips: Vec<AudioClip>,
     #[serde(default)]
@@ -175,6 +221,10 @@ pub struct Folder {
 
 fn default_color() -> String {
     DEFAULT_COLOR.to_owned()
+}
+
+fn default_target() -> CueTarget {
+    CueTarget::All
 }
 
 impl Folder {
@@ -186,7 +236,8 @@ impl Folder {
             offset: ShowTime::ZERO,
             color: default_color(),
             lanes: Vec::new(),
-            cues: Vec::new(),
+            cue_defs: Vec::new(),
+            placements: Vec::new(),
             audio_clips: Vec::new(),
             markers: Vec::new(),
         }
@@ -194,6 +245,28 @@ impl Folder {
 
     pub fn lane(&self, id: LaneId) -> Option<&Lane> {
         self.lanes.iter().find(|l| l.id == id)
+    }
+
+    pub fn cue_def(&self, id: CueId) -> Option<&CueDef> {
+        self.cue_defs.iter().find(|c| c.id == id)
+    }
+
+    pub fn cue_def_mut(&mut self, id: CueId) -> Option<&mut CueDef> {
+        self.cue_defs.iter_mut().find(|c| c.id == id)
+    }
+
+    pub fn placement(&self, id: PlacementId) -> Option<&CuePlacement> {
+        self.placements.iter().find(|p| p.id == id)
+    }
+
+    /// Every placement of one definition, in timeline order.
+    pub fn placements_of(&self, cue: CueId) -> impl Iterator<Item = &CuePlacement> {
+        self.placements.iter().filter(move |p| p.cue == cue)
+    }
+
+    /// How many times a definition is placed on this timeline.
+    pub fn use_count(&self, cue: CueId) -> usize {
+        self.placements.iter().filter(|p| p.cue == cue).count()
     }
 
     pub fn meta(&self) -> FolderMeta {
@@ -326,15 +399,16 @@ pub struct MidiBinding {
     pub number: u8,
 }
 
+/// A cue *definition*: what a cue sends, without saying where or when.
+///
+/// This is the reusable part. A definition can be placed on a lane any number of times (see
+/// [`CuePlacement`]), and editing it changes every placement at once. Times, lanes and mute
+/// live on the placement, because two placements of one cue may sit at different points and
+/// on different lanes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Cue {
+pub struct CueDef {
     pub id: CueId,
-    pub lane: LaneId,
     pub name: String,
-    pub start: ShowTime,
-    pub dur: ShowTime,
-    #[serde(default)]
-    pub muted: bool,
     pub address: String,
     #[serde(default = "default_target")]
     pub target: CueTarget,
@@ -347,20 +421,12 @@ pub struct Cue {
     pub midi: Option<MidiBinding>,
 }
 
-fn default_target() -> CueTarget {
-    CueTarget::All
-}
-
-impl Cue {
+impl CueDef {
     /// A Trigger sending `1` to `address`.
-    pub fn trigger(id: CueId, lane: LaneId, start: ShowTime, address: impl Into<String>) -> Self {
+    pub fn trigger(id: CueId, address: impl Into<String>) -> Self {
         Self {
             id,
-            lane,
             name: String::new(),
-            start,
-            dur: ShowTime::from_secs(1),
-            muted: false,
             address: address.into(),
             target: CueTarget::All,
             mode: CueMode::Trigger {
@@ -370,6 +436,47 @@ impl Cue {
             color: default_color(),
             note: String::new(),
             midi: None,
+        }
+    }
+
+    /// The length a Float cue's curve is drawn over, ignoring the placement.
+    ///
+    /// Keyframes are relative to the start of the placement, so they are checked against the
+    /// placement's duration, not against anything on the definition.
+    pub fn keyframe_end(&self) -> Option<ShowTime> {
+        match &self.mode {
+            CueMode::Float { keys, .. } => keys.iter().map(|k| k.at).max(),
+            _ => None,
+        }
+    }
+}
+
+/// One placement of a cue definition: this cue, on this lane, at this time.
+///
+/// This is what the timeline draws and what the scheduler plays. Placing the same definition
+/// twice makes two independent rows that share everything except where and when; muting one
+/// does not mute the other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CuePlacement {
+    pub id: PlacementId,
+    /// The definition being placed.
+    pub cue: CueId,
+    pub lane: LaneId,
+    pub start: ShowTime,
+    pub dur: ShowTime,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+impl CuePlacement {
+    pub fn new(id: PlacementId, cue: CueId, lane: LaneId, start: ShowTime, dur: ShowTime) -> Self {
+        Self {
+            id,
+            cue,
+            lane,
+            start,
+            dur,
+            muted: false,
         }
     }
 

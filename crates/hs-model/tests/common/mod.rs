@@ -12,6 +12,10 @@ pub fn ms(v: i64) -> ShowTime {
 }
 
 /// A small but complete project: every cue mode, every lane kind, an audio clip, outputs.
+///
+/// Each cue is one definition plus one placement, which is what a show written before
+/// definitions could be placed twice looks like. The tests below count on
+/// `cue_defs[i]` and `placements[i]` lining up.
 pub fn sample() -> Project {
     let mut p = Project::new("Demo show", Fps::F25);
     p.outputs = vec![
@@ -45,7 +49,7 @@ pub fn sample() -> Project {
     ];
 
     let trig = CueId(p.alloc_id());
-    f.cues.push(Cue {
+    f.cue_defs.push(CueDef {
         name: "Intro".into(),
         mode: CueMode::Trigger {
             args: vec![Arg::Int(1)],
@@ -58,20 +62,19 @@ pub fn sample() -> Project {
             kind: MidiKind::Note,
             number: 26,
         }),
-        dur: ms(4000),
-        ..Cue::trigger(trig, v1, ms(1000), "/composition/layers/1/clips/2/connect")
+        ..CueDef::trigger(trig, "/composition/layers/1/clips/2/connect")
     });
     let piano = CueId(p.alloc_id());
-    f.cues.push(Cue {
+    f.cue_defs.push(CueDef {
         mode: CueMode::Piano {
             on: vec![Arg::Int(1)],
             off: vec![Arg::Int(0)],
         },
         target: CueTarget::Only(vec!["resolume".into()]),
-        ..Cue::trigger(piano, v1, ms(6000), "/composition/layers/2/clips/1/connect")
+        ..CueDef::trigger(piano, "/composition/layers/2/clips/1/connect")
     });
     let fader = CueId(p.alloc_id());
-    f.cues.push(Cue {
+    f.cue_defs.push(CueDef {
         mode: CueMode::Float {
             keys: vec![
                 Keyframe {
@@ -85,12 +88,13 @@ pub fn sample() -> Project {
             ],
             interp: Interp::Ease,
         },
-        dur: ms(2000),
         color: "#3dffa0".into(),
         note: "fade in".into(),
-        ..Cue::trigger(fader, rec, ms(8000), "/composition/layers/2/video/opacity")
+        ..CueDef::trigger(fader, "/composition/layers/2/video/opacity")
     });
 
+    // The clip and marker take their ids before the placements, so the ids the existing tests
+    // expect stay stable now that a placement needs an id of its own.
     let clip = ClipId(p.alloc_id());
     f.audio_clips.push(AudioClip {
         id: clip,
@@ -110,10 +114,25 @@ pub fn sample() -> Project {
         name: "Verse".into(),
     });
 
+    // One placement each, in definition order, so `placements[i]` belongs to `cue_defs[i]`.
+    for (cue, lane, start, dur) in [
+        (trig, v1, ms(1000), ms(4000)),
+        (piano, v1, ms(6000), ms(1000)),
+        (fader, rec, ms(8000), ms(2000)),
+    ] {
+        let id = PlacementId(p.alloc_id());
+        f.placements
+            .push(CuePlacement::new(id, cue, lane, start, dur));
+    }
+
     p.folders.push(f);
     p
 }
 
-pub fn first_cue_mut(p: &mut Project) -> &mut Cue {
-    &mut p.folders[0].cues[0]
+pub fn first_cue_mut(p: &mut Project) -> &mut CueDef {
+    &mut p.folders[0].cue_defs[0]
+}
+
+pub fn first_placement_mut(p: &mut Project) -> &mut CuePlacement {
+    &mut p.folders[0].placements[0]
 }

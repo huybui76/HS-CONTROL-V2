@@ -7,8 +7,10 @@ use hs_sched::{
 };
 use hs_timecode::ShowTime;
 
-use crate::ids::FolderUid;
-use crate::model::{Cue, CueMode, CueTarget, Folder, Interp, Project, SchedSettings};
+use crate::ids::{CueId, FolderUid};
+use crate::model::{
+    CueDef, CueMode, CuePlacement, CueTarget, Folder, Interp, Project, SchedSettings,
+};
 
 fn ms(v: u32) -> ShowTime {
     ShowTime::from_millis(i64::from(v))
@@ -39,11 +41,15 @@ pub fn sched_config(project: &Project) -> SchedConfig {
     }
 }
 
-/// One cue as the scheduler sees it. Cue times are already on the folder's own timeline.
-/// The folder `offset` only changes how that timeline is labelled in the UI (and matched
-/// against LTC), so nothing is added here.
-pub fn cue_spec(cue: &Cue) -> CueSpec {
-    let body = match &cue.mode {
+/// One cue as the scheduler sees it: a definition merged with one of its placements.
+///
+/// The scheduler identifies a sounding cue by `CueSpec::id`, and two placements of the same
+/// definition must sound independently, so the id used here is the *placement's*. The address,
+/// target and body come from the definition; start, duration and mute come from the placement.
+/// Cue times are already on the folder's own timeline: the folder `offset` only changes how
+/// that timeline is labelled in the UI (and matched against LTC), so nothing is added here.
+pub fn cue_spec(def: &CueDef, at: &CuePlacement) -> CueSpec {
+    let body = match &def.mode {
         CueMode::Trigger { args, chase } => CueBody::Trigger {
             args: args.clone(),
             chase: chase.map(|c| ChaseSpec {
@@ -70,12 +76,12 @@ pub fn cue_spec(cue: &Cue) -> CueSpec {
         },
     };
     CueSpec {
-        id: SchedCueId(cue.id.0),
-        start: cue.start,
-        dur: cue.dur,
-        muted: cue.muted,
-        address: cue.address.clone(),
-        target: match &cue.target {
+        id: SchedCueId(at.id.0),
+        start: at.start,
+        dur: at.dur,
+        muted: at.muted,
+        address: def.address.clone(),
+        target: match &def.target {
             CueTarget::All => Target::All,
             CueTarget::Only(ids) => Target::Only(ids.iter().cloned().map(OutputId::new).collect()),
         },
@@ -84,12 +90,21 @@ pub fn cue_spec(cue: &Cue) -> CueSpec {
 }
 
 /// Compile a folder. `revision` must change whenever the project changes.
+///
+/// A placement whose definition is missing is skipped rather than compiled: `validate` reports
+/// it separately, and one dangling row must not stop the rest of the show from playing.
 pub fn compile_folder(folder: &Folder, revision: u64) -> Result<CompiledShow, CompileError> {
-    CompiledShow::compile(
-        folder.uid.0,
-        revision,
-        folder.cues.iter().map(cue_spec).collect(),
-    )
+    // Indexed: `Folder::cue_def` is a linear scan, and calling it per placement would compile
+    // a song in quadratic time.
+    let defs: std::collections::HashMap<CueId, &CueDef> =
+        folder.cue_defs.iter().map(|d| (d.id, d)).collect();
+    let mut specs = Vec::with_capacity(folder.placements.len());
+    for at in &folder.placements {
+        if let Some(def) = defs.get(&at.cue) {
+            specs.push(cue_spec(def, at));
+        }
+    }
+    CompiledShow::compile(folder.uid.0, revision, specs)
 }
 
 /// Compile the folder with the given uid, or `None` if there is no such folder.

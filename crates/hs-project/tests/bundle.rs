@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
 
 use common::*;
-use hs_model::{validate, AssetId, Project};
+use hs_model::{validate, AssetId, CuePlacement, PlacementId, Project};
 use hs_project::atomic::{write_atomic_with, Crash};
 use hs_project::bundle::{self, from_bytes, hash_bytes, to_bytes, MAX_PROJECT_JSON};
 use hs_project::ProjectError;
@@ -111,7 +111,7 @@ fn audio_is_stored_raw_not_as_base64() {
 #[test]
 fn saving_refuses_an_invalid_project() {
     let (mut p, assets) = project_with_audio();
-    p.folders[0].cues[0].start = ms(-1);
+    p.folders[0].placements[0].start = ms(-1);
     assert!(matches!(
         to_bytes(&p, &assets),
         Err(ProjectError::Invalid(_))
@@ -203,15 +203,19 @@ fn five_thousand_cues_load_quickly() {
     let (mut p, assets) = project_with_audio();
     let lane = p.folders[0].lanes[0].id;
     for i in 0..5000u64 {
+        // Each cue is a definition plus one placement, so the count the DoD talks about is
+        // the number of timeline rows, not of definitions.
         let id = hs_model::CueId(p.alloc_id());
-        let mut cue = hs_model::Cue::trigger(
+        let mut def = hs_model::CueDef::trigger(
             id,
-            lane,
-            ms(i as i64 * 10),
             format!("/composition/layers/1/clips/{}/connect", i % 50 + 1),
         );
-        cue.name = format!("Cue number {i}");
-        p.folders[0].cues.push(cue);
+        def.name = format!("Cue number {i}");
+        p.folders[0].cue_defs.push(def);
+        let at = PlacementId(p.alloc_id());
+        p.folders[0]
+            .placements
+            .push(CuePlacement::new(at, id, lane, ms(i as i64 * 10), ms(500)));
     }
     assert!(validate(&p).is_ok());
     let bytes = to_bytes(&p, &assets).unwrap();
@@ -305,7 +309,7 @@ fn audio_that_does_not_match_its_name_is_rejected() {
 #[test]
 fn a_project_that_validates_badly_is_rejected_with_the_reasons() {
     let (mut p, assets) = project_with_audio();
-    p.folders[0].cues[0].address = "no-slash".into();
+    p.folders[0].cue_defs[0].address = "no-slash".into();
     let id = p.assets[0].id.clone();
     let zip = raw_zip(&[
         ("project.json", &json_of(&p)),

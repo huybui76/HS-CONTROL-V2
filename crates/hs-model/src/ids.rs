@@ -15,8 +15,15 @@ macro_rules! id_type {
 }
 
 id_type!(
-    /// A cue.
+    /// A cue definition: the reusable thing (a name, an address, the values it sends).
+    ///
+    /// Definitions have no time and no lane. Those live on a [`CuePlacement`], because one
+    /// definition may be placed on the timeline several times.
     CueId
+);
+id_type!(
+    /// One placement of a cue definition on a lane, at a time.
+    PlacementId
 );
 id_type!(
     /// A lane inside a folder.

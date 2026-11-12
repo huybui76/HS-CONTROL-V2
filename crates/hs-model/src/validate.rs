@@ -1,17 +1,17 @@
 //! Checks that a project is internally consistent. All problems are collected, not just
 //! the first, because the UI shows them as a list.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use hs_osc::resolume::{parse_connect, ConnectTarget};
 use hs_osc::validate_address;
 use hs_timecode::ShowTime;
 
-use crate::ids::{AssetId, ClipId, CueId, FolderUid, LaneId};
+use crate::ids::{AssetId, ClipId, CueId, FolderUid, LaneId, PlacementId};
 use crate::model::{
-    AudioClip, Chase, Cue, CueMode, CueTarget, Folder, LaneKind, Project, AUDIO_EXTENSIONS,
-    SCHEMA_VERSION,
+    AudioClip, Chase, CueDef, CueMode, CuePlacement, CueTarget, Folder, LaneKind, Project,
+    AUDIO_EXTENSIONS, SCHEMA_VERSION,
 };
 
 /// Most cues and clips in one folder. A guard against a corrupt or hostile file, far above
@@ -58,9 +58,14 @@ pub enum Problem {
         lane: LaneId,
         expected: &'static str,
     },
-    NegativeStart(CueId),
-    NegativeDuration(CueId),
-    EndOverflow(CueId),
+    NegativeStart(PlacementId),
+    NegativeDuration(PlacementId),
+    EndOverflow(PlacementId),
+    /// A placement names a cue definition that is not in the project.
+    UnknownCueDef {
+        placement: PlacementId,
+        cue: CueId,
+    },
     BadAddress {
         cue: CueId,
         why: String,
@@ -145,11 +150,22 @@ impl fmt::Display for Problem {
                     lane.0
                 )
             }
-            Problem::NegativeStart(cue) => write!(f, "cue {} starts before 0", cue.0),
-            Problem::NegativeDuration(cue) => write!(f, "cue {} has a negative duration", cue.0),
-            Problem::EndOverflow(cue) => {
-                write!(f, "cue {} ends beyond the representable range", cue.0)
+            Problem::NegativeStart(at) => write!(f, "cue placement {} starts before 0", at.0),
+            Problem::NegativeDuration(at) => {
+                write!(f, "cue placement {} has a negative duration", at.0)
             }
+            Problem::EndOverflow(at) => {
+                write!(
+                    f,
+                    "cue placement {} ends beyond the representable range",
+                    at.0
+                )
+            }
+            Problem::UnknownCueDef { placement, cue } => write!(
+                f,
+                "cue placement {} uses the cue {}, which is not in this song",
+                placement.0, cue.0
+            ),
             Problem::BadAddress { cue, why } => {
                 write!(f, "cue {} has a bad OSC address: {why}", cue.0)
             }
@@ -395,7 +411,10 @@ fn check_folder(
     if f.offset < ShowTime::ZERO {
         r.0.push(Problem::NegativeOffset(f.uid));
     }
-    if f.cues.len() > MAX_ITEMS_PER_FOLDER || f.audio_clips.len() > MAX_ITEMS_PER_FOLDER {
+    if f.cue_defs.len() > MAX_ITEMS_PER_FOLDER
+        || f.placements.len() > MAX_ITEMS_PER_FOLDER
+        || f.audio_clips.len() > MAX_ITEMS_PER_FOLDER
+    {
         r.0.push(Problem::TooManyItems(f.uid));
         return;
     }
@@ -414,9 +433,18 @@ fn check_folder(
         check_audio_clip(f, clip, assets, r);
     }
 
-    for cue in &f.cues {
-        dup(r, cue.id.0);
-        check_cue(f, cue, outputs, r);
+    for def in &f.cue_defs {
+        dup(r, def.id.0);
+        check_cue_def(def, outputs, r);
+    }
+
+    // Indexed, because `check_placement` needs each row's definition and `Folder::cue_def` is
+    // a linear scan: a folder with thousands of cues would otherwise be checked in quadratic
+    // time, which showed up as a slow 30 Hz tick on a 5 000 cue show.
+    let defs: HashMap<CueId, &CueDef> = f.cue_defs.iter().map(|d| (d.id, d)).collect();
+    for at in &f.placements {
+        dup(r, at.id.0);
+        check_placement(f, defs.get(&at.cue).copied(), at, r);
     }
 }
 
@@ -459,43 +487,26 @@ fn check_audio_clip(f: &Folder, clip: &AudioClip, assets: &HashSet<AssetId>, r: 
     }
 }
 
-fn check_cue(f: &Folder, cue: &Cue, outputs: &HashSet<&str>, r: &mut Report) {
-    let id = cue.id;
-    match f.lane(cue.lane) {
-        None => r.0.push(Problem::UnknownLane {
-            owner: format!("cue {}", id.0),
-            lane: cue.lane,
-        }),
-        Some(l) if l.kind == LaneKind::Audio => r.0.push(Problem::WrongLaneKind {
-            owner: format!("cue {}", id.0),
-            lane: cue.lane,
-            expected: "non-audio",
-        }),
-        Some(_) => {}
-    }
-    name_ok(r, "cue", &cue.name, false);
-    if !is_valid_color(&cue.color) {
+/// Checks that belong to the definition: what it sends, where it sends it.
+///
+/// Nothing here depends on where the cue is placed, so one check serves every placement.
+fn check_cue_def(def: &CueDef, outputs: &HashSet<&str>, r: &mut Report) {
+    let id = def.id;
+    name_ok(r, "cue", &def.name, false);
+    if !is_valid_color(&def.color) {
         r.0.push(Problem::BadColor {
             owner: format!("cue {}", id.0),
-            color: cue.color.clone(),
+            color: def.color.clone(),
         });
     }
-    if cue.start < ShowTime::ZERO {
-        r.0.push(Problem::NegativeStart(id));
-    }
-    if cue.dur < ShowTime::ZERO {
-        r.0.push(Problem::NegativeDuration(id));
-    } else if cue.start.saturating_add(cue.dur) == ShowTime::MAX {
-        r.0.push(Problem::EndOverflow(id));
-    }
-    if let Err(e) = validate_address(&cue.address) {
+    if let Err(e) = validate_address(&def.address) {
         r.0.push(Problem::BadAddress {
             cue: id,
             why: e.to_string(),
         });
     }
 
-    match &cue.target {
+    match &def.target {
         CueTarget::All => {}
         CueTarget::Only(list) if list.is_empty() => r.0.push(Problem::EmptyTarget(id)),
         CueTarget::Only(list) => {
@@ -510,14 +521,14 @@ fn check_cue(f: &Folder, cue: &Cue, outputs: &HashSet<&str>, r: &mut Report) {
         }
     }
 
-    match &cue.mode {
+    match &def.mode {
         CueMode::Trigger { chase, .. } => {
             if let Some(Chase { video_duration }) = chase {
                 if *video_duration <= ShowTime::ZERO {
                     r.0.push(Problem::ChaseDuration(id));
                 }
                 if !matches!(
-                    parse_connect(&cue.address),
+                    parse_connect(&def.address),
                     Some(ConnectTarget::Clip { .. })
                 ) {
                     r.0.push(Problem::ChaseNeedsClipConnect(id));
@@ -535,17 +546,17 @@ fn check_cue(f: &Folder, cue: &Cue, outputs: &HashSet<&str>, r: &mut Report) {
                         cue: id,
                         why: "value is not a finite number",
                     });
-                } else if k.at < ShowTime::ZERO || k.at > cue.dur {
+                } else if k.at < ShowTime::ZERO {
                     r.0.push(Problem::BadKeyframe {
                         cue: id,
-                        why: "time is outside the cue",
+                        why: "time is before the start of the placement",
                     });
                 }
             }
         }
     }
 
-    if let Some(m) = &cue.midi {
+    if let Some(m) = &def.midi {
         if m.channel > 15 {
             r.0.push(Problem::BadMidi {
                 cue: id,
@@ -558,6 +569,54 @@ fn check_cue(f: &Folder, cue: &Cue, outputs: &HashSet<&str>, r: &mut Report) {
                 why: "number must be 0 to 127",
             });
         }
+    }
+}
+
+/// Checks that belong to one placement: where it sits, how long it lasts, and whether the
+/// definition it names exists in this song.
+///
+/// A Float curve is measured against the placement's duration, so the keyframe check happens
+/// here, once per placement, rather than on the definition.
+fn check_placement(f: &Folder, def: Option<&CueDef>, at: &CuePlacement, r: &mut Report) {
+    let id = at.id;
+    match def {
+        None => r.0.push(Problem::UnknownCueDef {
+            placement: id,
+            cue: at.cue,
+        }),
+        Some(def) => {
+            if let CueMode::Float { keys, .. } = &def.mode {
+                for k in keys {
+                    if k.value.is_finite() && k.at > at.dur {
+                        r.0.push(Problem::BadKeyframe {
+                            cue: def.id,
+                            why: "time is outside the placement",
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    match f.lane(at.lane) {
+        None => r.0.push(Problem::UnknownLane {
+            owner: format!("cue placement {}", id.0),
+            lane: at.lane,
+        }),
+        Some(l) if l.kind == LaneKind::Audio => r.0.push(Problem::WrongLaneKind {
+            owner: format!("cue placement {}", id.0),
+            lane: at.lane,
+            expected: "non-audio",
+        }),
+        Some(_) => {}
+    }
+    if at.start < ShowTime::ZERO {
+        r.0.push(Problem::NegativeStart(id));
+    }
+    if at.dur < ShowTime::ZERO {
+        r.0.push(Problem::NegativeDuration(id));
+    } else if at.start.saturating_add(at.dur) == ShowTime::MAX {
+        r.0.push(Problem::EndOverflow(id));
     }
 }
 

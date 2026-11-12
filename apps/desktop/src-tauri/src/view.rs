@@ -6,7 +6,7 @@
 //! makes a 30 Hz snapshot cheap.
 
 use hs_ltc::LtcState;
-use hs_model::{Cue, CueMode, CueTarget, Folder, LaneKind, Project};
+use hs_model::{CueDef, CueMode, CuePlacement, CueTarget, Folder, LaneKind, Project};
 use hs_osc::{OutputState, OutputStatus};
 use hs_timecode::ShowTime;
 use serde::Serialize;
@@ -43,10 +43,21 @@ pub struct MidiView {
     pub number: u8,
 }
 
+/// One cue on the wire: a definition and one of its placements, merged.
+///
+/// The UI thinks in rows on a timeline, and a row is a placement. Its address, arguments and
+/// colour come from the definition; its lane, time, duration and mute come from the placement.
+/// `id` is the *placement's* id — that is what the UI selects, drags and deletes. `cue` carries
+/// the definition's id, so the UI can tell that two rows are the same cue placed twice, and
+/// `uses` says how many rows that definition has in this song.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CueView {
     pub id: u64,
+    /// The definition this row places. Two rows may share it.
+    pub cue: u64,
+    /// How many placements of `cue` this song has, counting this one.
+    pub uses: u32,
     pub lane: u64,
     pub name: String,
     pub start: String,
@@ -67,6 +78,32 @@ pub struct CueView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi: Option<MidiView>,
     /// Interpolation of a Float curve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interp: Option<&'static str>,
+}
+
+/// A cue definition on the wire, without any placement.
+///
+/// The sidebar lists these: one row per cue the song owns, whatever the timeline does with it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CueDefView {
+    pub id: u64,
+    pub name: String,
+    /// How many times this cue is placed on the song's timeline.
+    pub uses: u32,
+    pub address: String,
+    pub target: serde_json::Value,
+    pub mode: &'static str,
+    pub args: Vec<serde_json::Value>,
+    pub color: String,
+    pub note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Vec<KeyView>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi: Option<MidiView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interp: Option<&'static str>,
 }
@@ -95,10 +132,21 @@ pub struct FolderView {
     pub offset: String,
     pub color: String,
     pub lanes: Vec<LaneView>,
+    /// One row per placement: what the timeline draws.
     pub cues: Vec<CueView>,
+    /// The song's cue definitions, each once, with how many rows place it. The sidebar lists
+    /// these, so a cue that is not placed anywhere still appears.
+    pub cue_defs: Vec<CueDefView>,
     pub clips: Vec<ClipView>,
 }
 
+/// One song as the sidebar's song list shows it: enough to draw a card without the folder
+/// itself being selected.
+///
+/// The cue definitions come along because the sidebar lists every song's cues at once, so the
+/// operator can see what is in a song and drag from it without first switching to it. They are
+/// sent in the snapshot's `folders` list, which is rebuilt only when the document changes, so
+/// this does not cost anything per tick.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderSummary {
@@ -106,6 +154,13 @@ pub struct FolderSummary {
     pub id: String,
     pub name: String,
     pub color: String,
+    /// The song's timecode offset, so its card can show the OFFSET field even when it is not
+    /// the selected song.
+    pub offset: String,
+    /// How many rows this song has on its timeline.
+    pub rows: u32,
+    /// The cues this song owns, each with how many rows place it.
+    pub cue_defs: Vec<CueDefView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -122,6 +177,27 @@ pub struct TransportView {
     pub seq: u64,
     pub anchor: Anchor,
     pub folder_uid: Option<u64>,
+}
+
+/// The audition row under the music list.
+///
+/// Auditioning is not part of the show: this describes the monitor, never the transport, so
+/// an operator can hear a file while the show runs.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditionView {
+    /// The asset being auditioned, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
+    pub playing: bool,
+    pub looping: bool,
+    pub speed: f32,
+    /// How far into the file, and how long it is.
+    pub position: String,
+    pub length: String,
+    /// Why auditioning is unavailable or failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -229,6 +305,12 @@ pub struct AssetView {
     pub name: String,
     pub ext: String,
     pub duration: String,
+    /// Size of the stored file, for the library list. Bytes, not a formatted string: the UI
+    /// formats it, so the unit follows the operator's language.
+    pub bytes: u64,
+    /// How many songs place a clip of this file. Zero means it is imported but unused, which
+    /// is what the delete guard needs to know before it offers to remove it.
+    pub songs: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -317,6 +399,8 @@ pub struct AutomationView {
 #[serde(rename_all = "camelCase")]
 pub struct Panel {
     pub outputs: Vec<OutputView>,
+    /// The music audition row: what is being listened to, and how.
+    pub audition: AuditionView,
     pub midi: MidiPanel,
     pub osc: OscPanel,
     pub automation: AutomationView,
@@ -516,7 +600,7 @@ pub fn output_view(output: &hs_model::Output, status: Option<&OutputStatus>) -> 
 
 /// The arguments a cue sends, whichever mode it is in. The inspector shows these as
 /// "THAM SỐ"; a Float cue has none because its value comes from the curve.
-fn cue_args(c: &Cue) -> &[hs_osc::Arg] {
+fn cue_args(c: &CueDef) -> &[hs_osc::Arg] {
     match &c.mode {
         CueMode::Trigger { args, .. } => args,
         CueMode::Piano { on, .. } => on,
@@ -540,7 +624,25 @@ fn arg_json(arg: &hs_osc::Arg) -> serde_json::Value {
     }
 }
 
-pub fn cue_view(c: &Cue) -> CueView {
+/// The parts of a cue that come from its definition.
+///
+/// Shared by [`cue_view`] and [`cue_def_view`] so the two can never drift: both describe the
+/// same cue, one with a position and one without.
+struct DefParts {
+    name: String,
+    address: String,
+    target: serde_json::Value,
+    mode: &'static str,
+    args: Vec<serde_json::Value>,
+    color: String,
+    note: String,
+    keys: Option<Vec<KeyView>>,
+    chase: Option<String>,
+    midi: Option<MidiView>,
+    interp: Option<&'static str>,
+}
+
+fn def_parts(c: &CueDef) -> DefParts {
     let (mode, keys, chase, interp) = match &c.mode {
         CueMode::Trigger { chase, .. } => {
             ("trigger", None, chase.map(|ch| ns(ch.video_duration)), None)
@@ -564,13 +666,8 @@ pub fn cue_view(c: &Cue) -> CueView {
             }),
         ),
     };
-    CueView {
-        id: c.id.0,
-        lane: c.lane.0,
+    DefParts {
         name: c.name.clone(),
-        start: ns(c.start),
-        dur: ns(c.dur),
-        muted: c.muted,
         address: c.address.clone(),
         target: match &c.target {
             CueTarget::All => serde_json::json!("all"),
@@ -591,6 +688,80 @@ pub fn cue_view(c: &Cue) -> CueView {
     }
 }
 
+/// One timeline row: a definition merged with the placement being drawn.
+///
+/// `uses` is how many placements of this definition the song has, which is the "×3" the
+/// sidebar shows; computing it here saves the UI a second pass over the song.
+pub fn cue_view(def: &CueDef, at: &CuePlacement, uses: u32) -> CueView {
+    let p = def_parts(def);
+    CueView {
+        id: at.id.0,
+        cue: def.id.0,
+        uses,
+        lane: at.lane.0,
+        name: p.name,
+        start: ns(at.start),
+        dur: ns(at.dur),
+        muted: at.muted,
+        address: p.address,
+        target: p.target,
+        mode: p.mode,
+        args: p.args,
+        color: p.color,
+        note: p.note,
+        keys: p.keys,
+        chase: p.chase,
+        interp: p.interp,
+        midi: p.midi,
+    }
+}
+
+/// A cue definition as the sidebar lists it, with no position.
+pub fn cue_def_view(def: &CueDef, uses: u32) -> CueDefView {
+    let p = def_parts(def);
+    CueDefView {
+        id: def.id.0,
+        name: p.name,
+        uses,
+        address: p.address,
+        target: p.target,
+        mode: p.mode,
+        args: p.args,
+        color: p.color,
+        note: p.note,
+        keys: p.keys,
+        chase: p.chase,
+        interp: p.interp,
+        midi: p.midi,
+    }
+}
+
+/// One song as a summary: its card in the sidebar's song list.
+///
+/// The definition views are built from the same [`cue_def_view`] the selected folder uses, so
+/// a cue looks the same whether or not its song is the one open on the timeline.
+pub fn folder_summary(folder: &Folder) -> FolderSummary {
+    let mut uses: std::collections::HashMap<hs_model::CueId, u32> =
+        std::collections::HashMap::with_capacity(folder.cue_defs.len());
+    for at in &folder.placements {
+        let slot = uses.entry(at.cue).or_insert(0);
+        *slot = slot.saturating_add(1);
+    }
+    FolderSummary {
+        uid: folder.uid.0,
+        id: folder.id.clone(),
+        name: folder.name.clone(),
+        color: folder.color.clone(),
+        offset: ns(folder.offset),
+        rows: u32::try_from(folder.placements.len()).unwrap_or(u32::MAX),
+        cue_defs: folder
+            .cue_defs
+            .iter()
+            .map(|d| cue_def_view(d, uses.get(&d.id).copied().unwrap_or(0)))
+            .collect(),
+    }
+}
+
 pub fn folder_view(folder: &Folder, project: &Project) -> FolderView {
     let name_of = |asset: &hs_model::AssetId| {
         project.assets.iter().find(|a| &a.id == asset).map_or_else(
@@ -598,6 +769,23 @@ pub fn folder_view(folder: &Folder, project: &Project) -> FolderView {
             |a| a.name.clone(),
         )
     };
+    // Both lists below need two things that `Folder` only answers by scanning: the definition
+    // for a given id, and how many rows place a definition. Indexing them once keeps building a
+    // snapshot linear. Asked per row instead, a 5 000 cue song went from 3.8 ms to 185 ms a
+    // tick, because each lookup walked the whole list.
+    let mut defs: std::collections::HashMap<hs_model::CueId, &CueDef> =
+        std::collections::HashMap::with_capacity(folder.cue_defs.len());
+    for def in &folder.cue_defs {
+        defs.entry(def.id).or_insert(def);
+    }
+    let mut uses: std::collections::HashMap<hs_model::CueId, u32> =
+        std::collections::HashMap::with_capacity(folder.cue_defs.len());
+    for at in &folder.placements {
+        let slot = uses.entry(at.cue).or_insert(0);
+        *slot = slot.saturating_add(1);
+    }
+    let count = |id: hs_model::CueId| uses.get(&id).copied().unwrap_or(0);
+
     FolderView {
         uid: folder.uid.0,
         id: folder.id.clone(),
@@ -615,13 +803,25 @@ pub fn folder_view(folder: &Folder, project: &Project) -> FolderView {
                 height: l.height,
             })
             .collect(),
-        // Sorted by start: the timeline finds the visible range by binary search, and a cue
-        // list that is not ordered would make that search skip cues.
+        // One row per placement, sorted by start: the timeline finds the visible range by
+        // binary search, and a list that is not ordered would make that search skip rows.
+        // A placement whose definition is missing is left out; validate reports it.
         cues: {
-            let mut cues: Vec<&Cue> = folder.cues.iter().collect();
-            cues.sort_by_key(|c| (c.start, c.id.0));
-            cues.into_iter().map(cue_view).collect()
+            let mut rows: Vec<(&CueDef, &CuePlacement)> = folder
+                .placements
+                .iter()
+                .filter_map(|at| Some((*defs.get(&at.cue)?, at)))
+                .collect();
+            rows.sort_by_key(|(_, at)| (at.start, at.id.0));
+            rows.into_iter()
+                .map(|(def, at)| cue_view(def, at, count(def.id)))
+                .collect()
         },
+        cue_defs: folder
+            .cue_defs
+            .iter()
+            .map(|d| cue_def_view(d, count(d.id)))
+            .collect(),
         clips: {
             let mut clips: Vec<&hs_model::AudioClip> = folder.audio_clips.iter().collect();
             clips.sort_by_key(|c| (c.start, c.id.0));

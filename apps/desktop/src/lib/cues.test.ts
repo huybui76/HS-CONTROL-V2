@@ -15,6 +15,8 @@ import type { CueView, FolderView } from './types';
 function cue(id: number, start: number, extra: Partial<CueView> = {}): CueView {
   return {
     id,
+    cue: id,
+    uses: 1,
     lane: 2,
     name: `Cue ${id}`,
     start: String(start),
@@ -36,6 +38,7 @@ const folder: FolderView = {
   offset: '0',
   color: '#5ea1ff',
   lanes: [{ id: 2, name: 'V1', kind: 'video', locked: false, height: 48 }],
+  cueDefs: [],
   clips: [],
   cues: [cue(3, 5_000_000_000), cue(1, 1_000_000_000), cue(2, 3_000_000_000)],
 };

@@ -37,6 +37,8 @@ const lanes: LaneView[] = [
 function cue(id: number, lane: number, startMs: number, durMs: number): CueView {
   return {
     id,
+    cue: id,
+    uses: 1,
     lane,
     name: `Cue ${id}`,
     start: String(startMs * 1_000_000),
@@ -57,6 +59,7 @@ const folder: FolderView = {
   offset: '0',
   color: '#5ea1ff',
   lanes,
+  cueDefs: [],
   cues: [cue(1, 2, 1000, 500), cue(2, 2, 2000, 500), cue(3, 4, 1500, 1000)],
   clips: [],
 };
@@ -355,6 +358,7 @@ describe('clip geometry', () => {
     color: '#5ea1ff',
     lanes: [{ id: 4, name: 'A1', kind: 'audio', locked: false, height: 48 }],
     cues: [],
+    cueDefs: [],
     clips: [
       {
         id: 5,
@@ -394,6 +398,8 @@ describe('keyframe editing', () => {
   const fps = fpsById('25');
   const cue: CueView = {
     id: 1,
+    cue: 1,
+    uses: 1,
     lane: 2,
     name: 'Fade',
     start: '0',

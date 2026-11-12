@@ -47,14 +47,22 @@ fn lookups() {
     let f = &p.folders[0];
     assert!(p.folder(f.uid).is_some());
     assert!(p.folder(FolderUid(9999)).is_none());
-    let cue = &f.cues[1];
+    let cue = &f.cue_defs[1];
     let (folder, index) = p.find_cue(cue.id).unwrap();
     assert_eq!((folder.uid, index), (f.uid, 1));
     assert_eq!(p.cue(cue.id), Some(cue));
     assert!(p.cue(CueId(9999)).is_none());
     assert!(f.lane(f.lanes[0].id).is_some());
     assert!(f.lane(LaneId(9999)).is_none());
-    assert_eq!(cue.end(), cue.start + cue.dur);
+    let at = &f.placements[1];
+    let (folder, index) = p.find_placement(at.id).unwrap();
+    assert_eq!((folder.uid, index), (f.uid, 1));
+    assert_eq!(p.placement(at.id), Some(at));
+    assert!(p.placement(PlacementId(9999)).is_none());
+    assert_eq!(at.end(), at.start + at.dur);
+    assert_eq!(at.cue, cue.id);
+    assert_eq!(f.use_count(cue.id), 1);
+    assert_eq!(p.placement_count(), f.placements.len());
     let mut p2 = p.clone();
     assert!(p2.folder_mut(f.uid).is_some());
 }
@@ -184,7 +192,7 @@ fn every_problem_kind_is_detected() {
             |p| p.next_id = 1,
             Problem::NextIdTooLow {
                 next_id: 1,
-                max_used: 9,
+                max_used: 12,
             },
         ),
         (
@@ -254,7 +262,7 @@ fn every_problem_kind_is_detected() {
         ),
         (
             "unknown output",
-            |p| p.folders[0].cues[1].target = CueTarget::Only(vec!["nope".into()]),
+            |p| p.folders[0].cue_defs[1].target = CueTarget::Only(vec!["nope".into()]),
             Problem::UnknownOutput {
                 cue: CueId(6),
                 output: "nope".into(),
@@ -262,22 +270,22 @@ fn every_problem_kind_is_detected() {
         ),
         (
             "empty target",
-            |p| p.folders[0].cues[1].target = CueTarget::Only(vec![]),
+            |p| p.folders[0].cue_defs[1].target = CueTarget::Only(vec![]),
             Problem::EmptyTarget(CueId(6)),
         ),
         (
             "unknown lane",
-            |p| p.folders[0].cues[0].lane = LaneId(999),
+            |p| p.folders[0].placements[0].lane = LaneId(999),
             Problem::UnknownLane {
-                owner: "cue 5".into(),
+                owner: "cue placement 10".into(),
                 lane: LaneId(999),
             },
         ),
         (
             "cue on audio lane",
-            |p| p.folders[0].cues[0].lane = LaneId(3),
+            |p| p.folders[0].placements[0].lane = LaneId(3),
             Problem::WrongLaneKind {
-                owner: "cue 5".into(),
+                owner: "cue placement 10".into(),
                 lane: LaneId(3),
                 expected: "non-audio",
             },
@@ -293,22 +301,22 @@ fn every_problem_kind_is_detected() {
         ),
         (
             "negative start",
-            |p| p.folders[0].cues[0].start = ms(-5),
-            Problem::NegativeStart(CueId(5)),
+            |p| p.folders[0].placements[0].start = ms(-5),
+            Problem::NegativeStart(PlacementId(10)),
         ),
         (
             "negative duration",
-            |p| p.folders[0].cues[0].dur = ms(-5),
-            Problem::NegativeDuration(CueId(5)),
+            |p| p.folders[0].placements[0].dur = ms(-5),
+            Problem::NegativeDuration(PlacementId(10)),
         ),
         (
             "end overflow",
-            |p| p.folders[0].cues[0].dur = ShowTime::MAX,
-            Problem::EndOverflow(CueId(5)),
+            |p| p.folders[0].placements[0].dur = ShowTime::MAX,
+            Problem::EndOverflow(PlacementId(10)),
         ),
         (
             "bad address",
-            |p| p.folders[0].cues[0].address = "no".into(),
+            |p| p.folders[0].cue_defs[0].address = "no".into(),
             Problem::BadAddress {
                 cue: CueId(5),
                 why: "address must start with '/'".into(),
@@ -317,7 +325,7 @@ fn every_problem_kind_is_detected() {
         (
             "empty curve",
             |p| {
-                p.folders[0].cues[2].mode = CueMode::Float {
+                p.folders[0].cue_defs[2].mode = CueMode::Float {
                     keys: vec![],
                     interp: Interp::Linear,
                 }
@@ -327,7 +335,7 @@ fn every_problem_kind_is_detected() {
         (
             "nan keyframe",
             |p| {
-                if let CueMode::Float { keys, .. } = &mut p.folders[0].cues[2].mode {
+                if let CueMode::Float { keys, .. } = &mut p.folders[0].cue_defs[2].mode {
                     keys[0].value = f32::NAN
                 }
             },
@@ -339,24 +347,24 @@ fn every_problem_kind_is_detected() {
         (
             "keyframe outside",
             |p| {
-                if let CueMode::Float { keys, .. } = &mut p.folders[0].cues[2].mode {
+                if let CueMode::Float { keys, .. } = &mut p.folders[0].cue_defs[2].mode {
                     keys[1].at = ms(9999)
                 }
             },
             Problem::BadKeyframe {
                 cue: CueId(7),
-                why: "time is outside the cue",
+                why: "time is outside the placement",
             },
         ),
         (
             "chase on opacity",
-            |p| p.folders[0].cues[0].address = "/composition/layers/2/video/opacity".into(),
+            |p| p.folders[0].cue_defs[0].address = "/composition/layers/2/video/opacity".into(),
             Problem::ChaseNeedsClipConnect(CueId(5)),
         ),
         (
             "chase length 0",
             |p| {
-                if let CueMode::Trigger { chase, .. } = &mut p.folders[0].cues[0].mode {
+                if let CueMode::Trigger { chase, .. } = &mut p.folders[0].cue_defs[0].mode {
                     *chase = Some(Chase {
                         video_duration: ShowTime::ZERO,
                     });
@@ -367,7 +375,7 @@ fn every_problem_kind_is_detected() {
         (
             "midi channel",
             |p| {
-                p.folders[0].cues[0].midi = Some(MidiBinding {
+                p.folders[0].cue_defs[0].midi = Some(MidiBinding {
                     channel: 16,
                     kind: MidiKind::Cc,
                     number: 1,
@@ -381,7 +389,7 @@ fn every_problem_kind_is_detected() {
         (
             "midi number",
             |p| {
-                p.folders[0].cues[0].midi = Some(MidiBinding {
+                p.folders[0].cue_defs[0].midi = Some(MidiBinding {
                     channel: 0,
                     kind: MidiKind::Cc,
                     number: 128,
@@ -550,7 +558,7 @@ fn every_problem_kind_is_detected() {
 fn duplicate_ids_are_reported_across_kinds() {
     let mut p = sample();
     let lane_id = p.folders[0].lanes[0].id;
-    p.folders[0].cues[0].id = CueId(lane_id.0);
+    p.folders[0].cue_defs[0].id = CueId(lane_id.0);
     assert!(problems(&p).contains(&Problem::DuplicateId(lane_id.0)));
 }
 
@@ -563,7 +571,8 @@ fn duplicate_folder_ids_are_reported() {
     for l in &mut copy.lanes {
         l.id = LaneId(p.alloc_id());
     }
-    copy.cues.clear();
+    copy.cue_defs.clear();
+    copy.placements.clear();
     copy.audio_clips.clear();
     copy.markers.clear();
     p.folders.push(copy);
@@ -573,34 +582,33 @@ fn duplicate_folder_ids_are_reported() {
 #[test]
 fn all_problems_are_collected_not_just_the_first() {
     let mut p = sample();
-    p.folders[0].cues[0].start = ms(-1);
-    p.folders[0].cues[1].address = "bad".into();
+    p.folders[0].placements[0].start = ms(-1);
+    p.folders[0].cue_defs[1].address = "bad".into();
     p.sched.float_hz = 0;
     let report = validate(&p);
     assert!(report.0.len() >= 3, "{report}");
     assert!(report.to_string().lines().count() >= 3);
-    assert!(report.contains(&Problem::NegativeStart(CueId(5))));
+    assert!(report.contains(&Problem::NegativeStart(p.folders[0].placements[0].id)));
 }
 
 #[test]
 fn a_huge_folder_is_refused_without_scanning_it() {
     let mut p = sample();
-    let lane = p.folders[0].lanes[0].id;
-    let template = p.folders[0].cues[0].clone();
-    p.folders[0].cues = (0..MAX_ITEMS_PER_FOLDER + 1)
-        .map(|i| Cue {
+    let template = p.folders[0].cue_defs[0].clone();
+    p.folders[0].cue_defs = (0..MAX_ITEMS_PER_FOLDER + 1)
+        .map(|i| CueDef {
             id: CueId(1_000_000 + i as u64),
             ..template.clone()
         })
         .collect();
-    let _ = lane;
+    p.folders[0].placements.clear();
     assert!(problems(&p).contains(&Problem::TooManyItems(p.folders[0].uid)));
 }
 
 #[test]
 fn colors_accept_both_cases() {
     let mut p = sample();
-    p.folders[0].cues[0].color = "#ABCDEF".into();
+    p.folders[0].cue_defs[0].color = "#ABCDEF".into();
     assert!(validate(&p).is_ok());
 }
 
@@ -621,20 +629,20 @@ fn a_valid_folder_always_compiles_for_the_scheduler() {
 #[test]
 fn cue_conversion_keeps_everything() {
     let p = sample();
-    let spec = cue_spec(&p.folders[0].cues[0]);
-    assert_eq!(spec.id.0, p.folders[0].cues[0].id.0);
+    let spec = cue_spec(&p.folders[0].cue_defs[0], &p.folders[0].placements[0]);
+    assert_eq!(spec.id.0, p.folders[0].placements[0].id.0);
     assert_eq!(spec.start, ms(1000));
     assert!(matches!(
         spec.body,
         hs_sched::CueBody::Trigger { chase: Some(_), .. }
     ));
-    let spec = cue_spec(&p.folders[0].cues[1]);
+    let spec = cue_spec(&p.folders[0].cue_defs[1], &p.folders[0].placements[1]);
     assert_eq!(
         spec.target,
         hs_osc::Target::Only(vec![hs_osc::OutputId::new("resolume")])
     );
     assert!(matches!(spec.body, hs_sched::CueBody::Piano { .. }));
-    let spec = cue_spec(&p.folders[0].cues[2]);
+    let spec = cue_spec(&p.folders[0].cue_defs[2], &p.folders[0].placements[2]);
     assert!(matches!(
         spec.body,
         hs_sched::CueBody::Float {
@@ -652,10 +660,10 @@ fn every_interp_converts() {
         (Interp::Ease, hs_sched::Interp::Ease),
     ] {
         let mut p = sample();
-        if let CueMode::Float { interp, .. } = &mut p.folders[0].cues[2].mode {
+        if let CueMode::Float { interp, .. } = &mut p.folders[0].cue_defs[2].mode {
             *interp = model;
         }
-        let spec = cue_spec(&p.folders[0].cues[2]);
+        let spec = cue_spec(&p.folders[0].cue_defs[2], &p.folders[0].placements[2]);
         assert!(matches!(spec.body, hs_sched::CueBody::Float { interp, .. } if interp == sched));
     }
 }
@@ -663,7 +671,10 @@ fn every_interp_converts() {
 #[test]
 fn the_target_all_converts() {
     let p = sample();
-    assert_eq!(cue_spec(&p.folders[0].cues[0]).target, hs_osc::Target::All);
+    assert_eq!(
+        cue_spec(&p.folders[0].cue_defs[0], &p.folders[0].placements[0]).target,
+        hs_osc::Target::All
+    );
 }
 
 #[test]
@@ -701,15 +712,29 @@ fn the_folder_offset_does_not_shift_cues() {
     let mut b = sample();
     a.folders[0].offset = ShowTime::ZERO;
     b.folders[0].offset = ShowTime::from_secs(7200);
-    let ca: Vec<_> = a.folders[0].cues.iter().map(cue_spec).collect();
-    let cb: Vec<_> = b.folders[0].cues.iter().map(cue_spec).collect();
+    let specs = |p: &Project| -> Vec<_> {
+        p.folders[0]
+            .placements
+            .iter()
+            .map(|at| cue_spec(p.folders[0].cue_def(at.cue).unwrap(), at))
+            .collect()
+    };
+    let ca = specs(&a);
+    let cb = specs(&b);
     assert_eq!(ca, cb);
 }
 
 #[test]
 fn trigger_helper_defaults() {
-    let c = Cue::trigger(CueId(1), LaneId(2), ms(10), "/a");
-    assert_eq!(c.dur, ShowTime::from_secs(1));
+    let c = CueDef::trigger(CueId(1), "/a");
+    let at = CuePlacement::new(
+        PlacementId(2),
+        CueId(1),
+        LaneId(3),
+        ms(10),
+        ShowTime::from_secs(1),
+    );
+    assert_eq!(at.dur, ShowTime::from_secs(1));
     assert!(matches!(&c.mode, CueMode::Trigger { args, chase: None } if args == &[Arg::Int(1)]));
     assert_eq!(c.color, DEFAULT_COLOR);
     assert_eq!(c.target, CueTarget::All);

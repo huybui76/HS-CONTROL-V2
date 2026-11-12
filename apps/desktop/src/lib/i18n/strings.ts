@@ -78,6 +78,31 @@ export interface Strings {
   'side.untitledCue': string;
   'side.addToLane': string;
   'side.dragHint': string;
+  'side.songCount': string;
+  'side.usesCount': string;
+  'side.unused': string;
+  'side.dragToTimeline': string;
+  'side.noCuesInSong': string;
+  'side.colorSong': string;
+  'side.deleteCueDef': string;
+  'side.deleteCueDefConfirm': string;
+  'side.deleteSongConfirm': string;
+  'side.placeHere': string;
+  'side.library': string;
+  'side.addMusic': string;
+  'side.importHint': string;
+  'side.audition': string;
+  'side.auditionPause': string;
+  'side.auditionLoop': string;
+  'side.auditionSpeed': string;
+  'side.auditionFailed': string;
+  'side.sortName': string;
+  'side.sortLength': string;
+  'side.sortSize': string;
+  'side.deleteAsset': string;
+  'side.deleteAssetConfirm': string;
+  'side.deleteAssetUnused': string;
+  'side.usedInSongs': string;
 
   // Timeline
   'timeline.empty': string;
@@ -438,6 +463,34 @@ const vi: Strings = {
   'side.untitledCue': 'Cue chưa đặt tên',
   'side.addToLane': 'Thêm vào lane',
   'side.dragHint': 'Kéo để đổi thứ tự cue.',
+  'side.songCount': '{n} bài',
+  'side.usesCount': '×{n}',
+  'side.unused': 'chưa đặt',
+  'side.dragToTimeline': 'Kéo cue xuống timeline để đặt',
+  'side.noCuesInSong': 'Bài này chưa có cue.',
+  'side.colorSong': 'Đổi màu bài',
+  'side.deleteCueDef': 'Xoá cue này',
+  'side.deleteCueDefConfirm':
+    'Xoá cue "{name}" và mọi lần đặt của nó ở tất cả các bài? Không hoàn tác được bằng một lần bấm.',
+  'side.deleteSongConfirm':
+    'Xoá bài "{name}" cùng toàn bộ cue, timeline và clip của nó? Không hoàn tác được bằng một lần bấm.',
+  'side.placeHere': 'Đặt vào timeline tại đây',
+  'side.library': 'Bài hát',
+  'side.addMusic': 'Thêm nhạc hoặc kéo vào',
+  'side.importHint': 'MP3 · WAV · FLAC · M4A · AIFF',
+  'side.audition': 'Nghe thử',
+  'side.auditionPause': 'Tạm dừng',
+  'side.auditionLoop': 'Lặp lại',
+  'side.auditionSpeed': 'Tốc độ phát',
+  'side.auditionFailed': 'Không nghe thử được',
+  'side.sortName': 'Sắp xếp theo tên',
+  'side.sortLength': 'Sắp xếp theo thời lượng',
+  'side.sortSize': 'Sắp xếp theo dung lượng',
+  'side.deleteAsset': 'Xoá file nhạc',
+  'side.deleteAssetConfirm':
+    'Xoá "{name}" khỏi thư viện và xoá mọi clip dùng nó ở {songs} bài?',
+  'side.deleteAssetUnused': 'Xoá "{name}" khỏi thư viện?',
+  'side.usedInSongs': '{n} bài',
 
   'timeline.empty': 'Chọn một folder để xem timeline.',
   'timeline.addCue': 'Thêm cue',
@@ -787,6 +840,34 @@ const en: Strings = {
   'side.untitledCue': 'Untitled cue',
   'side.addToLane': 'Add to lane',
   'side.dragHint': 'Drag to reorder cues.',
+  'side.songCount': '{n} songs',
+  'side.usesCount': '×{n}',
+  'side.unused': 'not placed',
+  'side.dragToTimeline': 'Drag a cue onto the timeline to place it',
+  'side.noCuesInSong': 'This song has no cues yet.',
+  'side.colorSong': 'Change song colour',
+  'side.deleteCueDef': 'Delete this cue',
+  'side.deleteCueDefConfirm':
+    'Delete cue "{name}" and every placement of it, in every song?',
+  'side.deleteSongConfirm':
+    'Delete song "{name}" with all its cues, timeline and clips?',
+  'side.placeHere': 'Place on the timeline here',
+  'side.library': 'Music',
+  'side.addMusic': 'Add music or drop it here',
+  'side.importHint': 'MP3 · WAV · FLAC · M4A · AIFF',
+  'side.audition': 'Audition',
+  'side.auditionPause': 'Pause',
+  'side.auditionLoop': 'Loop',
+  'side.auditionSpeed': 'Playback speed',
+  'side.auditionFailed': 'Cannot audition',
+  'side.sortName': 'Sort by name',
+  'side.sortLength': 'Sort by length',
+  'side.sortSize': 'Sort by size',
+  'side.deleteAsset': 'Delete music file',
+  'side.deleteAssetConfirm':
+    'Delete "{name}" from the library and every clip using it, in {songs} songs?',
+  'side.deleteAssetUnused': 'Delete "{name}" from the library?',
+  'side.usedInSongs': '{n} songs',
 
   'timeline.empty': 'Select a folder to see its timeline.',
   'timeline.addCue': 'Add cue',
